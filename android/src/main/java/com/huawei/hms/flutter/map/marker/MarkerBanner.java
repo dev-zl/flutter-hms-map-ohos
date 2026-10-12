@@ -287,8 +287,8 @@ final class MarkerBanner {
         float iconHeightPx = iconHeight * density;
         float textGap = TEXT_GAP * density;
         float horizontalPadding = HORIZONTAL_PADDING * density;
-        TextPaint titlePaint = textPaint(10 * density, true);
-        TextPaint subtitlePaint = textPaint(12 * density, false);
+        TextPaint titlePaint = textPaint(11 * density, true);
+        TextPaint subtitlePaint = textPaint(13 * density, false);
         float titleWidth = title.isEmpty() ? 0 : titlePaint.measureText(title);
         float subtitleWidth = subtitle.isEmpty() ? 0 : subtitlePaint.measureText(subtitle);
         float availableTextWidth = MAX_BITMAP_WIDTH_PX
