@@ -319,8 +319,11 @@ final class MarkerBanner {
         float right = toRight
             ? capRight + (startX + capsuleWidthPx - capRight) * progress : capRight;
         RectF capsule = new RectF(left, 0, right, capsuleHeight);
+        canvas.save();
+        if (!toRight) canvas.clipRect(0, 0, centerX, capsuleHeight);
         canvas.drawRoundRect(capsule,
             capsuleHeight / 2, capsuleHeight / 2, background);
+        canvas.restore();
 
         float textX = toRight
             ? markerX + iconWidthPx + textGap
@@ -347,6 +350,7 @@ final class MarkerBanner {
         textClip.addRoundRect(capsule, capsuleHeight / 2, capsuleHeight / 2, Path.Direction.CW);
         canvas.save();
         canvas.clipPath(textClip);
+        if (!toRight) canvas.clipRect(0, 0, centerX, capsuleHeight);
         float textTop = (capsuleHeight - textHeight) / 2;
         for (String line : titleLines) {
             canvas.drawText(line, textX, textTop - titlePaint.ascent(), titlePaint);
