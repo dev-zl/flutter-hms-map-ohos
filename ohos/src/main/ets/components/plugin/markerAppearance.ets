@@ -178,6 +178,17 @@ export class MarkerAppearance {
     while (result.length > 0 && context.measureText(result + '…').width > width) result = result.slice(0, -1);
     return result + '…';
   }
+  private wrapText(context: OffscreenCanvasRenderingContext2D, value: string, width: number): string[] {
+    if (context.measureText(value).width <= width) return [value];
+    let split = 0;
+    for (const character of value) {
+      if (context.measureText(value.slice(0, split + character.length)).width > width) break;
+      split += character.length;
+    }
+    const wordBreak = value.lastIndexOf(' ', split);
+    if (wordBreak > split / 2) split = wordBreak;
+    return [value.slice(0, split).trim(), this.fit(context, value.slice(split).trim(), width)];
+  }
   private capsule(context: OffscreenCanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
     const r = h / 2;
     context.beginPath(); context.moveTo(x + r, y);
@@ -201,9 +212,14 @@ export class MarkerAppearance {
     const shift = this.direction * shiftAmplitude;
     const title = this.string('bannerTitle').toUpperCase(), subtitle = this.string('bannerSubtitle');
     const measure = new OffscreenCanvasRenderingContext2D(1, 1, new RenderingContextSettings(true), LengthMetricsUnit.PX);
-    measure.font = 'bold 11px sans-serif'; const titleW = measure.measureText(title).width;
+    const textW = 150;
+    const singleText = (title.length > 0) !== (subtitle.length > 0);
+    measure.font = 'bold 11px sans-serif';
+    const titleLines: string[] = title.length === 0 ? []
+      : singleText ? this.wrapText(measure, title, textW) : [this.fit(measure, title, textW)];
     measure.font = '13px sans-serif';
-    const textW = Math.min(150, Math.max(40, titleW, measure.measureText(subtitle).width));
+    const subtitleLines: string[] = subtitle.length === 0 ? []
+      : singleText ? this.wrapText(measure, subtitle, textW) : [this.fit(measure, subtitle, textW)];
     const extension = this.hasText() ? 6 + textW + 12 : 0;
     const capsuleH = h;
     const contentLeft = this.contentBounds.left / this.density;
@@ -268,13 +284,22 @@ export class MarkerAppearance {
       context.fillStyle = this.color('bannerColor', 0xFFFFC200);
       this.capsule(context, bannerLeft, bannerTop, bannerRight - bannerLeft, capsuleH);
       const textX = left + (1 + this.direction) / 2 * (w + 6) - (1 - this.direction) / 2 * (textW + 6);
-      const textH = (title.length > 0 ? 14 : 0) + (subtitle.length > 0 ? 16 : 0) + (title.length > 0 && subtitle.length > 0 ? 2 : 0);
+      const textH = titleLines.length * 14 + subtitleLines.length * 16
+        + (titleLines.length + subtitleLines.length > 1 ? 2 : 0);
       let textY = bannerTop + (capsuleH - textH) / 2;
       context.save(); context.beginPath(); context.rect(bannerLeft, bannerTop, bannerRight - bannerLeft, capsuleH); context.clip();
       context.fillStyle = '#FFFFFF';
       context.globalAlpha = Math.max(0, Math.min(1, (this.expansion - 0.3) / 0.5));
-      if (title.length > 0) { context.font = 'bold 11px sans-serif'; context.fillText(this.fit(context, title, textW), textX, textY + 11); textY += 16; }
-      if (subtitle.length > 0) { context.font = '13px sans-serif'; context.fillText(this.fit(context, subtitle, textW), textX, textY + 13); }
+      context.font = 'bold 11px sans-serif';
+      for (const line of titleLines) {
+        context.fillText(line, textX, textY + 11);
+        textY += 14 + (titleLines.length + subtitleLines.length > 1 ? 2 : 0);
+      }
+      context.font = '13px sans-serif';
+      for (const line of subtitleLines) {
+        context.fillText(line, textX, textY + 13);
+        textY += 16 + (subtitleLines.length > 1 ? 2 : 0);
+      }
       context.restore();
     }
     context.drawImage(this.icon, left, top, w, h); context.restore();
