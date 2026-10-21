@@ -5,6 +5,7 @@ repositories {
     google()
     mavenCentral()
     maven { url 'https://developer.huawei.com/repo/' }
+    flatDir { dirs 'libs' }
 }
 
 apply plugin: 'com.android.library'
@@ -30,7 +31,15 @@ android {
 
 dependencies {
     implementation 'com.huawei.hms:maps:6.15.1.322'
-    implementation 'com.huawei.hms:maps-basic:6.15.1.322'
+    // 本地包把 com.huawei.hms.maps.bae.a() 的缩放固定为不缩放。
+    // 本地 aar 不带 pom，下面补上原 maps-basic 6.15.1.322 的传递依赖。
+    implementation(name: 'maps-basic-6.15.1.322', ext: 'aar')
+    implementation 'com.huawei.agconnect:agconnect-core:1.9.3.302'
+    implementation 'com.google.code.gson:gson:2.13.2'
+    implementation 'com.huawei.hmf:tasks:1.3.0.300'
+    implementation 'com.huawei.android.hms:security-intent:2.0.0.301'
+    implementation 'com.huawei.android.hms:security-base:2.0.0.301'
+    implementation 'com.huawei.hms:network-embedded:8.0.1.316'
     // HMS Core resources include an AppCompat-based theme and its color attributes.
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'androidx.interpolator:interpolator:1.0.0'
