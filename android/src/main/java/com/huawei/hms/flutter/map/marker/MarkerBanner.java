@@ -39,10 +39,10 @@ final class MarkerBanner {
     private static final float MARKER_MARGIN_PX = 4;
     private static final float EXTRA_WIDTH_PX = 30;
     private static final float RIGHT_EXTRA_WIDTH_PX = 20;
-    private static final float EXTRA_HEIGHT_PX = 32;
     private static final float TEXT_GAP = 6;
-    private static final int LEFT_CAP_ALIGNMENT_PX = 12;
-    private static final int RIGHT_CAP_ALIGNMENT_PX = 44;
+    private static final int CAP_ALIGNMENT_PX = 12;
+    // Keep the right banner's visible connection aligned with the marker center.
+    private static final float RIGHT_CAP_EXTRA_ALIGNMENT_FRACTION = .15f;
 
     private final HuaweiMap map;
     private final Marker marker;
@@ -289,14 +289,12 @@ final class MarkerBanner {
         float horizontalPadding = HORIZONTAL_PADDING * density;
         TextPaint titlePaint = textPaint(11 * density, true);
         TextPaint subtitlePaint = textPaint(13 * density, false);
-        float titleWidth = title.isEmpty() ? 0 : titlePaint.measureText(title);
-        float subtitleWidth = subtitle.isEmpty() ? 0 : subtitlePaint.measureText(subtitle);
         float availableTextWidth = MAX_BITMAP_WIDTH_PX
             - markerMargin - iconWidthPx - textGap - horizontalPadding;
         float textWidth = Math.min(Math.max(0, availableTextWidth),
-            Math.min(MAX_TEXT_WIDTH * density, Math.max(40 * density, Math.max(titleWidth, subtitleWidth))))
-            + EXTRA_WIDTH_PX + (toRight ? RIGHT_EXTRA_WIDTH_PX : 0);
-        float capsuleHeight = iconHeightPx + 5.7f * density + EXTRA_HEIGHT_PX;
+            MAX_TEXT_WIDTH * density + EXTRA_WIDTH_PX
+                + (toRight ? RIGHT_EXTRA_WIDTH_PX : 0));
+        float capsuleHeight = iconHeightPx;
         float width = markerMargin + iconWidthPx + textGap + textWidth + horizontalPadding;
         int capsuleWidthPx = Math.max(1, Math.round(width));
         int revealOverhangPx = Math.max(0, Math.round((capsuleHeight - iconWidthPx) / 2
@@ -314,16 +312,18 @@ final class MarkerBanner {
             ? startX + markerMargin
             : startX + capsuleWidthPx - markerMargin - iconWidthPx;
         float centerX = markerX + iconWidthPx / 2;
-        float left = centerX - capsuleHeight / 2
-            + (startX - centerX + capsuleHeight / 2) * progress;
-        float right = centerX + capsuleHeight / 2
-            + (startX + capsuleWidthPx - centerX - capsuleHeight / 2) * progress;
+        // Start from a marker-sized circle, then extend away from the marker.
+        float capLeft = centerX - capsuleHeight / 2;
+        float capRight = centerX + capsuleHeight / 2;
+        float left = toRight ? capLeft : capLeft + (startX - capLeft) * progress;
+        float right = toRight
+            ? capRight + (startX + capsuleWidthPx - capRight) * progress : capRight;
         RectF capsule = new RectF(left, 0, right, capsuleHeight);
         canvas.drawRoundRect(capsule,
             capsuleHeight / 2, capsuleHeight / 2, background);
 
         float textX = toRight
-            ? markerX + iconWidthPx + textGap + RIGHT_CAP_ALIGNMENT_PX
+            ? markerX + iconWidthPx + textGap
             : startX + horizontalPadding;
         float lineWidth = toRight
             ? Math.min(textWidth, startX + capsuleWidthPx - textX - markerMargin)
@@ -403,23 +403,27 @@ final class MarkerBanner {
         LatLng position = marker.getPosition();
         Projection projection = map.getProjection();
         Point base = projection.toScreenLocation(position);
-        // 横幅以自身中心为锚点，直接定位到头像的屏幕中心。
+        int rightAlignmentPx = CAP_ALIGNMENT_PX
+            + Math.round(iconWidth * density * RIGHT_CAP_EXTRA_ALIGNMENT_FRACTION);
+        // 横幅按头像锚点定位，再校正圆头在屏幕上的接合位置。
         int bannerY = Math.round(base.y + (.5f - anchorY) * iconHeight * density);
         if (!switching) {
             leftBanner.setPosition(projection.fromScreenLocation(new Point(
-                base.x - LEFT_CAP_ALIGNMENT_PX, bannerY)));
+                base.x - CAP_ALIGNMENT_PX, bannerY)));
             rightBanner.setPosition(projection.fromScreenLocation(new Point(
-                base.x - RIGHT_CAP_ALIGNMENT_PX, bannerY)));
+                base.x - rightAlignmentPx, bannerY)));
             return;
         }
         float distance = (leftWidthPx + rightWidthPx) / 2 - iconWidth * density;
         int side = direction > 0 ? 1 : -1;
         banner(previousDirection).setPosition(projection.fromScreenLocation(new Point(
             Math.round(base.x + side * distance * switchProgress)
-                - (previousDirection > 0 ? RIGHT_CAP_ALIGNMENT_PX : LEFT_CAP_ALIGNMENT_PX), bannerY)));
+                - (previousDirection > 0 ? rightAlignmentPx : CAP_ALIGNMENT_PX),
+            bannerY)));
         banner(direction).setPosition(projection.fromScreenLocation(new Point(
             Math.round(base.x - side * distance * (1 - switchProgress))
-                - (direction > 0 ? RIGHT_CAP_ALIGNMENT_PX : LEFT_CAP_ALIGNMENT_PX), bannerY)));
+                - (direction > 0 ? rightAlignmentPx : CAP_ALIGNMENT_PX),
+            bannerY)));
     }
 
     private void animateReveal(float targetProgress, long duration) {
