@@ -52,6 +52,7 @@ final class MarkerBanner {
     private ValueAnimator positionAnimator;
     private ValueAnimator revealAnimator;
     private BannerBitmap leftArtwork;
+    private BannerBitmap leftMovingArtwork;
     private BannerBitmap rightArtwork;
     private float revealProgress;
     private String title = "";
@@ -166,6 +167,7 @@ final class MarkerBanner {
         }
         switching = false;
         otherBanner(direction).setVisible(false);
+        restoreArtwork(otherBanner(direction), -direction);
         // 每次自动展开都从头像处重新揭开，并恢复当前方向的图片锚点。
         // 只更新位置不足以清除旧的切换状态和展开进度。
         if (value) revealProgress = 0;
@@ -200,6 +202,7 @@ final class MarkerBanner {
             if (animated) {
                 switching = true;
                 switchProgress = 0;
+                applyArtwork(leftBanner, leftMovingArtwork);
                 outgoing.setVisible(true);
                 incoming.setVisible(false);
                 outgoing.setAlpha(marker.getAlpha());
@@ -221,6 +224,7 @@ final class MarkerBanner {
                         outgoing.setVisible(false);
                         outgoing.setAlpha(marker.getAlpha());
                         incoming.setAlpha(marker.getAlpha());
+                        restoreArtwork(leftBanner, -1);
                         updatePositions();
                     }
                 });
@@ -261,9 +265,11 @@ final class MarkerBanner {
 
     private void updateArtwork() {
         leftArtwork = drawBanner(false, 1);
+        leftMovingArtwork = drawBanner(false, 1, false);
         rightArtwork = drawBanner(true, 1);
         restoreArtwork(leftBanner, -1);
         restoreArtwork(rightBanner, 1);
+        if (switching) applyArtwork(leftBanner, leftMovingArtwork);
         leftWidthPx = leftArtwork.capsuleWidthPx;
         rightWidthPx = rightArtwork.capsuleWidthPx;
         if (revealAnimator != null) {
@@ -282,6 +288,10 @@ final class MarkerBanner {
     }
 
     private BannerBitmap drawBanner(boolean toRight, float progress) {
+        return drawBanner(toRight, progress, true);
+    }
+
+    private BannerBitmap drawBanner(boolean toRight, float progress, boolean clipAtMarkerCenter) {
         float markerMargin = MARKER_MARGIN_PX;
         float iconWidthPx = iconWidth * density;
         float iconHeightPx = iconHeight * density;
@@ -320,7 +330,7 @@ final class MarkerBanner {
             ? capRight + (startX + capsuleWidthPx - capRight) * progress : capRight;
         RectF capsule = new RectF(left, 0, right, capsuleHeight);
         canvas.save();
-        if (!toRight) canvas.clipRect(0, 0, centerX, capsuleHeight);
+        if (!toRight && clipAtMarkerCenter) canvas.clipRect(0, 0, centerX, capsuleHeight);
         canvas.drawRoundRect(capsule,
             capsuleHeight / 2, capsuleHeight / 2, background);
         canvas.restore();
@@ -350,7 +360,7 @@ final class MarkerBanner {
         textClip.addRoundRect(capsule, capsuleHeight / 2, capsuleHeight / 2, Path.Direction.CW);
         canvas.save();
         canvas.clipPath(textClip);
-        if (!toRight) canvas.clipRect(0, 0, centerX, capsuleHeight);
+        if (!toRight && clipAtMarkerCenter) canvas.clipRect(0, 0, centerX, capsuleHeight);
         float textTop = (capsuleHeight - textHeight) / 2;
         for (String line : titleLines) {
             canvas.drawText(line, textX, textTop - titlePaint.ascent(), titlePaint);
