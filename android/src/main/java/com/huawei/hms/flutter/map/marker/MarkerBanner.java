@@ -296,10 +296,6 @@ final class MarkerBanner {
         float textWidth = Math.min(Math.max(0, availableTextWidth),
             Math.min(MAX_TEXT_WIDTH * density, Math.max(40 * density, Math.max(titleWidth, subtitleWidth))))
             + EXTRA_WIDTH_PX + (toRight ? RIGHT_EXTRA_WIDTH_PX : 0);
-        float titleHeight = title.isEmpty() ? 0 : 14 * density;
-        float subtitleHeight = subtitle.isEmpty() ? 0 : 16 * density;
-        float textHeight = titleHeight + (titleHeight > 0 && subtitleHeight > 0 ? 2 * density : 0) + subtitleHeight;
-        textHeight = Math.max(textHeight, 20 * density);
         float capsuleHeight = iconHeightPx + 5.7f * density + EXTRA_HEIGHT_PX;
         float width = markerMargin + iconWidthPx + textGap + textWidth + horizontalPadding;
         int capsuleWidthPx = Math.max(1, Math.round(width));
@@ -332,6 +328,18 @@ final class MarkerBanner {
         float lineWidth = toRight
             ? Math.min(textWidth, startX + capsuleWidthPx - textX - markerMargin)
             : textWidth;
+        boolean singleText = title.isEmpty() != subtitle.isEmpty();
+        String[] titleLines = title.isEmpty() ? new String[0]
+            : singleText ? wrapText(title, titlePaint, lineWidth)
+                : new String[] {ellipsize(title, titlePaint, lineWidth)};
+        String[] subtitleLines = subtitle.isEmpty() ? new String[0]
+            : singleText ? wrapText(subtitle, subtitlePaint, lineWidth)
+                : new String[] {ellipsize(subtitle, subtitlePaint, lineWidth)};
+        float titleHeight = titleLines.length * 14 * density;
+        float subtitleHeight = subtitleLines.length * 16 * density;
+        float textHeight = titleHeight + subtitleHeight
+            + (titleLines.length + subtitleLines.length > 1 ? 2 * density : 0);
+        textHeight = Math.max(textHeight, 20 * density);
         int textAlpha = Math.round(255 * Math.max(0, Math.min(1, (progress - .3f) / .5f)));
         titlePaint.setAlpha(textAlpha);
         subtitlePaint.setAlpha(textAlpha);
@@ -340,14 +348,13 @@ final class MarkerBanner {
         canvas.save();
         canvas.clipPath(textClip);
         float textTop = (capsuleHeight - textHeight) / 2;
-        if (!title.isEmpty()) {
-            String line = ellipsize(title, titlePaint, lineWidth);
+        for (String line : titleLines) {
             canvas.drawText(line, textX, textTop - titlePaint.ascent(), titlePaint);
-            textTop += titleHeight + (subtitle.isEmpty() ? 0 : 2 * density);
+            textTop += 14 * density + (titleLines.length + subtitleLines.length > 1 ? 2 * density : 0);
         }
-        if (!subtitle.isEmpty()) {
-            String line = ellipsize(subtitle, subtitlePaint, lineWidth);
+        for (String line : subtitleLines) {
             canvas.drawText(line, textX, textTop - subtitlePaint.ascent(), subtitlePaint);
+            textTop += 16 * density + (subtitleLines.length > 1 ? 2 * density : 0);
         }
         canvas.restore();
 
@@ -367,6 +374,17 @@ final class MarkerBanner {
 
     private String ellipsize(String value, TextPaint paint, float width) {
         return TextUtils.ellipsize(value, paint, width, TextUtils.TruncateAt.END).toString();
+    }
+
+    private String[] wrapText(String value, TextPaint paint, float width) {
+        if (paint.measureText(value) <= width) return new String[] {value};
+        int split = paint.breakText(value, true, width, null);
+        int wordBreak = value.lastIndexOf(' ', split);
+        if (wordBreak > split / 2) split = wordBreak;
+        return new String[] {
+            value.substring(0, split).trim(),
+            ellipsize(value.substring(split).trim(), paint, width)
+        };
     }
 
     private void syncMarkerProperties() {
