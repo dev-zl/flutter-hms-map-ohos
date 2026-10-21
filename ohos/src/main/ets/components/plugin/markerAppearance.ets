@@ -134,7 +134,9 @@ export class MarkerAppearance {
   }
   private flag(key: string): boolean { return this.options[key] === true; }
   private number(key: string, fallback: number): number { return typeof this.options[key] === 'number' ? this.options[key] as number : fallback; }
-  private string(key: string): string { return typeof this.options[key] === 'string' ? this.options[key] as string : ''; }
+  private string(key: string): string {
+    return typeof this.options[key] === 'string' ? (this.options[key] as string).trim() : '';
+  }
   private hasText(): boolean { return this.string('bannerTitle').length > 0 || this.string('bannerSubtitle').length > 0; }
   private expansionTarget(): number {
     return (this.flag('bannerExpanded') || this.autoBannerExpanded) && this.hasText() ? 1 : 0;
@@ -178,16 +180,34 @@ export class MarkerAppearance {
     while (result.length > 0 && context.measureText(result + '…').width > width) result = result.slice(0, -1);
     return result + '…';
   }
-  private wrapText(context: OffscreenCanvasRenderingContext2D, value: string, width: number): string[] {
-    if (context.measureText(value).width <= width) return [value];
+  private textWidth(context: OffscreenCanvasRenderingContext2D, value: string, fontSize: number): number {
+    let estimated = 0;
+    for (const character of value) {
+      estimated += character.charCodeAt(0) < 128 ? fontSize * 0.55 : fontSize;
+    }
+    const measured = context.measureText(value).width;
+    return Number.isFinite(measured) ? Math.max(measured, estimated) : estimated;
+  }
+  private wrapText(context: OffscreenCanvasRenderingContext2D, value: string,
+    width: number, fontSize: number): string[] {
+    if (this.textWidth(context, value, fontSize) <= width) return [value];
     let split = 0;
     for (const character of value) {
-      if (context.measureText(value.slice(0, split + character.length)).width > width) break;
+      if (this.textWidth(context, value.slice(0, split + character.length), fontSize) > width) break;
       split += character.length;
     }
     const wordBreak = value.lastIndexOf(' ', split);
     if (wordBreak > split / 2) split = wordBreak;
-    return [value.slice(0, split).trim(), this.fit(context, value.slice(split).trim(), width)];
+    const remainder = value.slice(split).trim();
+    if (this.textWidth(context, remainder, fontSize) <= width) {
+      return [value.slice(0, split).trim(), remainder];
+    }
+    let second = '';
+    for (const character of remainder) {
+      if (this.textWidth(context, second + character + '…', fontSize) > width) break;
+      second += character;
+    }
+    return [value.slice(0, split).trim(), second + '…'];
   }
   private capsule(context: OffscreenCanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
     const r = h / 2;
@@ -211,15 +231,7 @@ export class MarkerAppearance {
       ? (dot ? w * 0.46 : Math.max(8, this.number('maxSwayDegrees', 24) * 0.55)) : 0;
     const shift = this.direction * shiftAmplitude;
     const title = this.string('bannerTitle').toUpperCase(), subtitle = this.string('bannerSubtitle');
-    const measure = new OffscreenCanvasRenderingContext2D(1, 1, new RenderingContextSettings(true), LengthMetricsUnit.PX);
-    const textW = 150;
-    const singleText = (title.length > 0) !== (subtitle.length > 0);
-    measure.font = 'bold 11px sans-serif';
-    const titleLines: string[] = title.length === 0 ? []
-      : singleText ? this.wrapText(measure, title, textW) : [this.fit(measure, title, textW)];
-    measure.font = '13px sans-serif';
-    const subtitleLines: string[] = subtitle.length === 0 ? []
-      : singleText ? this.wrapText(measure, subtitle, textW) : [this.fit(measure, subtitle, textW)];
+    const textW = 100;
     const extension = this.hasText() ? 6 + textW + 12 : 0;
     const capsuleH = h;
     const contentLeft = this.contentBounds.left / this.density;
@@ -284,6 +296,13 @@ export class MarkerAppearance {
       context.fillStyle = this.color('bannerColor', 0xFFFFC200);
       this.capsule(context, bannerLeft, bannerTop, bannerRight - bannerLeft, capsuleH);
       const textX = left + (1 + this.direction) / 2 * (w + 6) - (1 - this.direction) / 2 * (textW + 6);
+      const singleText = (title.length > 0) !== (subtitle.length > 0);
+      context.font = 'bold 11px sans-serif';
+      const titleLines: string[] = title.length === 0 ? []
+        : singleText ? this.wrapText(context, title, textW, 11) : [this.fit(context, title, textW)];
+      context.font = '13px sans-serif';
+      const subtitleLines: string[] = subtitle.length === 0 ? []
+        : singleText ? this.wrapText(context, subtitle, textW, 13) : [this.fit(context, subtitle, textW)];
       const textH = titleLines.length * 14 + subtitleLines.length * 16
         + (titleLines.length + subtitleLines.length > 1 ? 2 : 0);
       let textY = bannerTop + (capsuleH - textH) / 2;
