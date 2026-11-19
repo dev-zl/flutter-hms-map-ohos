@@ -57,6 +57,8 @@ async function resolveIcon(
 }
 
 export class MarkerController {
+  nativeMarker(): map.Marker { return this.marker; }
+  private emojiEnabled: boolean = false;
   private marker: map.Marker;
   private appearance: MarkerAppearance | null = null;
   private groundOffset: number = 0;
@@ -72,6 +74,8 @@ export class MarkerController {
 
   configureAppearance(data: Record<string, Object>, groundOffset: number, direction: number): void {
     this.groundOffset = groundOffset; this.direction = direction;
+    const emoji = data['emojiAnimation'] as Record<string, Object> | undefined;
+    this.emojiEnabled = typeof emoji?.['directory'] === 'string';
     const options = data['appearance'] as Record<string, Object> | undefined;
     this.showAnchorDot = options?.['showAnchorDot'] === true;
     this.bannerManuallyControlled = options?.['bannerManuallyControlled'] === true;
@@ -84,7 +88,8 @@ export class MarkerController {
     // 业务隐藏或透明时不进原生视野索引；放大后显示会重新配置并入索引。
     this.panVisible = data[Param.VISIBLE] !== false &&
       (typeof data[Param.ALPHA] !== 'number' || (data[Param.ALPHA] as number) > 0);
-    if (MarkerAppearance.enabled(data)) {
+    // 动态表情由 MapKit 帧动画接管，避免普通标记装饰覆盖正在播放的图标。
+    if (!this.emojiEnabled && MarkerAppearance.enabled(data)) {
       if (!this.appearance) this.appearance = new MarkerAppearance(this.marker);
       this.appearance.configure(data, groundOffset, direction).catch((error: Error) => {
         hilog.warn(0, TAG, `marker appearance failed: ${error.message}`);
@@ -129,7 +134,8 @@ export class MarkerController {
     if (data[Param.CLICKABLE] !== undefined) this.marker.setClickable(data[Param.CLICKABLE] as boolean);
     if (data[Param.DRAGGABLE] !== undefined) this.marker.setDraggable(data[Param.DRAGGABLE] as boolean);
     if (data[Param.FLAT] !== undefined) this.marker.setFlat(data[Param.FLAT] as boolean);
-    if (data[Param.ICON] !== undefined && !MarkerAppearance.enabled(data)) {
+    if (data[Param.ICON] !== undefined && !MarkerAppearance.enabled(data) &&
+        typeof (data['emojiAnimation'] as Record<string, Object> | undefined)?.['directory'] !== 'string') {
       const revision = ++this.iconRevision;
       resolveIcon(data[Param.ICON], this.ctx, this.assetPathResolver).then((pixelMap) => {
         if (pixelMap && (this.deleted || revision !== this.iconRevision)) { pixelMap.release().catch(() => {}); return; }

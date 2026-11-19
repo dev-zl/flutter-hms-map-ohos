@@ -24,6 +24,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Method } from './constants/Method';
 import { Param } from './constants/Param';
 import { Convert } from './utils/Convert';
+import { EmojiAnimator } from './emojiAnimator';
 import {
   MarkerController,
   PolylineController,
@@ -93,6 +94,7 @@ function describeTileOverlay(data: Record<string, Object>): string {
 }
 
 export class MapUtils implements MethodCallHandler {
+  readonly emojiAnimator: EmojiAnimator = new EmojiAnimator();
   private methodChannel: MethodChannel | null = null;
 
   private markerControllers: Map<string, MarkerController> = new Map();
@@ -270,7 +272,7 @@ export class MapUtils implements MethodCallHandler {
   constructor() {}
 
   setMethodChannel(channel: MethodChannel): void { this.methodChannel = channel; }
-  setMapController(ctrl: map.MapComponentController): void { this.mapController = ctrl; }
+  setMapController(ctrl: map.MapComponentController): void { this.mapController = ctrl; this.emojiAnimator.setMap(ctrl); }
   setContext(ctx: common.UIAbilityContext): void { this.context = ctx; }
   setAssetResolver(resolver: AssetPathResolver): void { this.assetResolver = resolver; }
 
@@ -521,6 +523,7 @@ export class MapUtils implements MethodCallHandler {
         const ctrl = this.markerControllers.get(dartId);
         if (ctrl) {
           ctrl.update(item);
+          this.emojiAnimator.configure(dartId, ctrl.nativeMarker(), item);
           ctrl.setGroundOffset(this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0);
           this.reindexPanMarker(dartId, ctrl);
           if (item[Param.CLUSTERABLE] !== undefined) {
@@ -545,6 +548,8 @@ export class MapUtils implements MethodCallHandler {
         const ctrl = this.markerControllers.get(dartId);
         if (ctrl) {
           const nativeId = ctrl.getNativeId();
+          // 移除标记前停止动画，并解除对共享帧资源的引用。
+          this.emojiAnimator.remove(dartId);
           ctrl.delete();
           this.markerControllers.delete(dartId);
           this.removePanMarker(dartId);
@@ -850,7 +855,10 @@ export class MapUtils implements MethodCallHandler {
       if (controller !== this.mapController) { marker.remove(); return; }
       const id = dartId.length > 0 ? dartId : (marker.getId() ?? `m_${Date.now()}`);
       const markerController = new MarkerController(marker, this.context, this.assetResolver);
+      const previous = this.markerControllers.get(id);
+      if (previous) { this.emojiAnimator.remove(id); previous.delete(); }
       this.markerControllers.set(id, markerController);
+      this.emojiAnimator.configure(id, marker, data);
       markerController.configureAppearance(data,
         this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection);
       this.reindexPanMarker(id, markerController);
@@ -1134,6 +1142,7 @@ export class MapUtils implements MethodCallHandler {
   }
 
   dispose(): void {
+    this.emojiAnimator.dispose();
     this.cancelAutoBannerRotation();
     if (this.autoBannerBatchTimer >= 0) clearTimeout(this.autoBannerBatchTimer);
     this.autoBannerBatchTimer = -1;

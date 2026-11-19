@@ -42,6 +42,7 @@ import java.util.Map;
 
 public class MarkersUtils {
     private HuaweiMap huaweiMap;
+    public final EmojiAnimator emojiAnimator = new EmojiAnimator();
     private final float density;
     private int panDirection = -1;
     private float lastZoom = Float.NaN, lastBearing = Float.NaN, lastTilt = Float.NaN;
@@ -78,6 +79,7 @@ public class MarkersUtils {
 
     public void setMap(final HuaweiMap huaweiMap) {
         this.huaweiMap = huaweiMap;
+        emojiAnimator.setMap(huaweiMap, density);
     }
 
     public void insertMulti(final List<HashMap<String, Object>> markerList, final BinaryMessenger messenger) {
@@ -113,7 +115,11 @@ public class MarkersUtils {
         controller.configureAppearance(marker,
             groundOffsets.getOrDefault(controller.position(), 0f), panDirection);
 
+        MarkerController previous = idsOnMap.remove(id);
+        if (previous != null) { emojiAnimator.remove(id); previous.delete(); }
         idsOnMap.put(id, controller);
+        // 标记交给原生地图管理，动画调度器只负责更新其图标。
+        emojiAnimator.configure(id, newMarker, marker);
         ids.put(newMarker.getId(), id);
         reindexPanMarker(id, controller);
     }
@@ -128,6 +134,7 @@ public class MarkersUtils {
             Convert.processMarkerOptions(marker, markerController, messenger);
             markerController.configureAppearance(marker,
                 groundOffsets.getOrDefault(markerController.position(), 0f), panDirection);
+            emojiAnimator.configure(markerId, markerController.nativeMarker(), marker);
             reindexPanMarker(markerId, markerController);
         }
     }
@@ -152,6 +159,8 @@ public class MarkersUtils {
                 continue;
             }
 
+            // 先注销换帧任务，再移除原生标记。
+            emojiAnimator.remove(id);
             final MarkerController markerController = idsOnMap.remove(id);
             removePanMarker(id);
             if (markerController != null) {
@@ -471,6 +480,7 @@ public class MarkersUtils {
     }
 
     public void disposeAppearances() {
+        emojiAnimator.dispose();
         cancelAutoBannerRotation();
         bannerHandler.removeCallbacks(closeAutoBannerBatch);
         autoBannerBatch.clear();

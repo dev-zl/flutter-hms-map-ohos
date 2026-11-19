@@ -17,6 +17,11 @@
 part of '../huawei_map_ohos.dart';
 
 class HuaweiMapController {
+  /// 获取原生资源组数、可见标记数和换帧或播放统计。
+  Future<Map<dynamic, dynamic>?> getEmojiStats() =>
+      _HuaweiMapMethodChannel.setChannel(mapId).invokeMapMethod(
+        'map#emojiStats', <String, dynamic>{});
+
   final int mapId;
 
   HuaweiMapController._(

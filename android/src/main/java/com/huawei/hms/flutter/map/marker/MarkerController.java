@@ -24,6 +24,7 @@ import com.huawei.hms.maps.model.animation.AnimationSet;
 class MarkerController implements MarkerMethods {
 
     private final Marker marker;
+    Marker nativeMarker() { return marker; }
     private LatLng logicalPosition;
     private MarkerAppearance appearance;
     private MarkerBanner banner;
@@ -48,7 +49,10 @@ class MarkerController implements MarkerMethods {
             (Boolean.TRUE.equals(options.get("showAnchorDot"))
                 || Boolean.TRUE.equals(options.get("swayOnPan"))
                 || Boolean.TRUE.equals(options.get("bannerExpanded")));
-        if (MarkerAppearance.enabled(data)) {
+        // 动态表情和普通标记装饰共用图标，动画开启时由表情播放器接管。
+        boolean emoji = data.get("emojiAnimation") instanceof java.util.Map &&
+            !((java.util.Map<?, ?>) data.get("emojiAnimation")).isEmpty();
+        if (!emoji && MarkerAppearance.enabled(data)) {
             if (appearance == null) {
                 appearance = new MarkerAppearance(map, marker, density, logicalPosition, data);
             }
@@ -58,7 +62,7 @@ class MarkerController implements MarkerMethods {
             appearance = null;
             marker.setPosition(logicalPosition);
         }
-        if (MarkerBanner.enabled(data)) {
+        if (!emoji && MarkerBanner.enabled(data)) {
             if (banner == null) banner = new MarkerBanner(map, marker, density);
             banner.configure(data, direction, autoBannerExpanded);
         } else if (banner != null) {

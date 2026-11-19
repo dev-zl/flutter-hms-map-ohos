@@ -22,6 +22,9 @@ class Marker {
   /// Unique marker ID.
   final MarkerId markerId;
 
+  /// 原生表情动画的共享帧描述。传空 Map 表示使用普通图标。
+  final Map<String, dynamic> emojiAnimation;
+
   /// Position of a marker.
   final LatLng position;
 
@@ -138,6 +141,7 @@ class Marker {
     this.anchorDotSize = 8,
     this.anchorDotColor,
     this.anchorDotOffset = Offset.zero,
+    this.emojiAnimation = const {},
   });
 
   /// Copies a [Marker] object and updates the specified attributes.
@@ -172,9 +176,11 @@ class Marker {
     double? anchorDotSize,
     int? anchorDotColor,
     Offset? anchorDotOffset,
+    Map<String, dynamic>? emojiAnimation,
   }) {
     return Marker(
       markerId: markerId,
+      emojiAnimation: emojiAnimation ?? this.emojiAnimation,
       position: position ?? this.position,
       infoWindow: infoWindow ?? this.infoWindow,
       anchor: anchor ?? this.anchor,
@@ -221,6 +227,7 @@ class Marker {
       return false;
     }
     return other is Marker &&
+        mapEquals(emojiAnimation, other.emojiAnimation) &&
         markerId == other.markerId &&
         position == other.position &&
         infoWindow == other.infoWindow &&

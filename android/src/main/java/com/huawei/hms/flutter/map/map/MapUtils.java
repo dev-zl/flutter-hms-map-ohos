@@ -57,6 +57,8 @@ class MapUtils {
     void scheduleAutoBannerRotation() { markersUtils.scheduleAutoBannerRotation(); }
     void setMarkerGroundPoints(List<?> points, float offset) { markersUtils.setGroundPoints(points, offset); }
     void updateMarkerAppearancePositions() { markersUtils.updateAppearancePositions(); }
+    void updateHostActivityState(boolean resumed) { markersUtils.emojiAnimator.setActive(resumed); }
+    java.util.Map<String, Object> emojiStats() { return markersUtils.emojiAnimator.stats(); }
     void disposeMarkerAppearances() { markersUtils.disposeAppearances(); }
 
     private final PolylineUtils polylineUtils;

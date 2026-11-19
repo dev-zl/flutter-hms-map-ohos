@@ -17,7 +17,7 @@
  */
 
 import { MethodChannel, MethodCall, MethodResult, MethodCallHandler } from '@ohos/flutter_ohos';
-import { common } from '@kit.AbilityKit';
+import { ApplicationStateChangeCallback, common } from '@kit.AbilityKit';
 import { map, mapCommon } from '@kit.MapKit';
 import { image } from '@kit.ImageKit';
 import { geoLocationManager } from '@kit.LocationKit';
@@ -46,6 +46,7 @@ export class MapController implements MethodCallHandler {
   private disposed: boolean = false;
 
   private mapUtils: MapUtils;
+  private readonly applicationStateCallback: ApplicationStateChangeCallback;
   private mapListenerHandler: MapListenerHandler | null = null;
 
   constructor(
@@ -61,6 +62,12 @@ export class MapController implements MethodCallHandler {
     this.hmsMap = hmsMap;
     this.assetResolver = assetResolver;
     this.mapUtils = new MapUtils();
+    // 应用切到后台时直接停掉 MapKit 动画，回前台时按标记可见性恢复。
+    this.applicationStateCallback = {
+      onApplicationForeground: () => this.mapUtils.emojiAnimator.setActive(true),
+      onApplicationBackground: () => this.mapUtils.emojiAnimator.setActive(false)
+    };
+    this.context.getApplicationContext().on('applicationStateChange', this.applicationStateCallback);
     this.mapUtils.setContext(context);
     this.mapUtils.setAssetResolver(assetResolver);
     this.hmsMap.setMarkerPanListener((direction: number) => this.mapUtils.setMarkerPanDirection(direction));
@@ -97,6 +104,8 @@ export class MapController implements MethodCallHandler {
     const normalizedArgs = Convert.normalizeCodecValue(call.args);
 
     switch (call.method) {
+      case 'map#emojiStats':
+        result.success(this.mapUtils.emojiAnimator.stats()); break;
       case Method.MAP_WAIT_FOR_MAP:
         hilog.info(0x0000, TAG, `MAP_WAIT_FOR_MAP success id=${this.id}`);
         result.success(null);
@@ -394,6 +403,7 @@ export class MapController implements MethodCallHandler {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.context.getApplicationContext().off('applicationStateChange', this.applicationStateCallback);
     this.methodChannel?.setMethodCallHandler(null);
     this.mapListenerHandler?.dispose();
     this.mapListenerHandler = null;

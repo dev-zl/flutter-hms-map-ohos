@@ -322,6 +322,8 @@ final class MapController
     }
 
     void init() {
+        // 表情换帧随地图宿主的 Activity 生命周期暂停和恢复。
+        mapUtils.updateHostActivityState(activityState.get() == HmsMap.RESUMED);
         final String caseTag = "MapController init";
         switch (activityState.get()) {
             case HmsMap.STOPPED:
@@ -371,6 +373,9 @@ final class MapController
     @Override
     public void onMethodCall(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
         switch (call.method) {
+            case "map#emojiStats":
+                result.success(mapUtils.emojiStats());
+                break;
             case Method.MAP_WAIT_FOR_MAP: {
                 if (huaweiMap != null) {
                     result.success(null);
@@ -1042,6 +1047,7 @@ final class MapController
         if (disposed || activity.hashCode() != getActivityHashCode()) {
             return;
         }
+        mapUtils.updateHostActivityState(true);
         mapView.onResume();
     }
 
@@ -1050,6 +1056,7 @@ final class MapController
         if (disposed || activity.hashCode() != getActivityHashCode()) {
             return;
         }
+        mapUtils.updateHostActivityState(false);
         mapView.onPause();
     }
 
@@ -1099,6 +1106,7 @@ final class MapController
         if (disposed) {
             return;
         }
+        mapUtils.updateHostActivityState(true);
         mapView.onResume();
     }
 
@@ -1107,6 +1115,7 @@ final class MapController
         if (disposed) {
             return;
         }
+        mapUtils.updateHostActivityState(false);
         mapView.onResume();
     }
 
