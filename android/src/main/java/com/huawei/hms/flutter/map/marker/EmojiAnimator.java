@@ -55,6 +55,8 @@ public final class EmojiAnimator {
 
     public void setMap(HuaweiMap map, float density) { this.map = map; this.density = density; }
 
+    void invalidateViewport() { nextBoundsCheck = 0; }
+
     void configure(String id, Marker marker, Map<?, ?> data) {
         if (disposed) return;
         Object raw = data.get("emojiAnimation");
@@ -98,13 +100,16 @@ public final class EmojiAnimator {
             ArrayList<Bitmap> bitmaps = new ArrayList<>();
             String error = null;
             try {
+                EmojiFrameUpscaler upscaler = sequence.pixels > sequence.sourcePixels
+                        ? new EmojiFrameUpscaler(sequence.sourcePixels, sequence.pixels) : null;
                 for (int i = 0; i < sequence.count; i++) {
                     Bitmap bitmap = BitmapFactory.decodeFile(sequence.key + "/" + i + ".png");
                     if (bitmap == null || bitmap.getWidth() != sequence.sourcePixels || bitmap.getHeight() != sequence.sourcePixels) {
                         throw new IllegalArgumentException("Invalid emoji frame " + i);
                     }
                     if (bitmap.getWidth() != sequence.pixels) {
-                        Bitmap scaled = Bitmap.createScaledBitmap(bitmap, sequence.pixels, sequence.pixels, true);
+                        Bitmap scaled = upscaler != null ? upscaler.resize(bitmap)
+                                : Bitmap.createScaledBitmap(bitmap, sequence.pixels, sequence.pixels, true);
                         bitmap.recycle(); bitmap = scaled;
                     }
                     bitmaps.add(bitmap);

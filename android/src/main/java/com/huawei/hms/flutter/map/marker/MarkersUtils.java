@@ -149,6 +149,18 @@ public class MarkersUtils {
         }
     }
 
+    public void setMarkerVisibility(Map<String, Boolean> changes) {
+        if (changes == null || changes.isEmpty()) return;
+        for (Map.Entry<String, Boolean> entry : changes.entrySet()) {
+            MarkerController controller = idsOnMap.get(entry.getKey());
+            if (controller == null) continue;
+            controller.setMapVisibility(entry.getValue(), panDirection,
+                    groundOffsets.getOrDefault(controller.position(), 0f));
+            reindexPanMarker(entry.getKey(), controller);
+        }
+        emojiAnimator.invalidateViewport();
+    }
+
     public void deleteMulti(final List<String> markerList) {
         if (markerList == null) {
             return;

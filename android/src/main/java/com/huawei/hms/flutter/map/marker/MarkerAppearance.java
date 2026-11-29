@@ -72,16 +72,20 @@ final class MarkerAppearance {
         offsetX = ((Number) offset.get(0)).floatValue();
         offsetY = ((Number) offset.get(1)).floatValue();
         dotSize = ((Number) appearance.get("anchorDotSize")).floatValue();
-        this.groundOffset = groundOffset;
         logicalPosition = position;
         // 业务标记开启中点后自动随拖图左右偏移，不再要求额外设置 swayOnPan。
         sway = Boolean.TRUE.equals(appearance.get("swayOnPan"))
             || Boolean.TRUE.equals(appearance.get("showAnchorDot"));
-        visible = !Boolean.FALSE.equals(data.get("visible"));
-        dot.setVisible(visible);
         dot.setZIndex(marker.getZIndex() - .01f);
-        dot.setAlpha(marker.getAlpha());
         marker.setMarkerAnchor(anchorX, anchorY);
+        syncVisibility(!Boolean.FALSE.equals(data.get("visible")), requestedDirection, groundOffset);
+    }
+
+    void syncVisibility(boolean visible, int requestedDirection, float groundOffset) {
+        this.visible = visible;
+        this.groundOffset = groundOffset;
+        dot.setVisible(visible);
+        dot.setAlpha(marker.getAlpha());
         if (animator == null) direction = requestedDirection;
         targetDirection = requestedDirection;
         updatePositions();

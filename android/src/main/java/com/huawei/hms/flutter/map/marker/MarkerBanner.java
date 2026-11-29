@@ -123,10 +123,14 @@ final class MarkerBanner {
             artworkChanged = true;
         }
         if (artworkChanged) updateArtwork();
+        syncVisibility(requestedDirection, autoExpanded || Boolean.TRUE.equals(appearance.get("bannerExpanded")));
+    }
+
+    void syncVisibility(int requestedDirection, boolean shouldExpand) {
+        direction = requestedDirection;
         syncMarkerProperties();
         updatePositions();
 
-        boolean shouldExpand = autoExpanded || Boolean.TRUE.equals(appearance.get("bannerExpanded"));
         if (!configured) {
             expanded = shouldExpand;
             otherBanner(direction).setVisible(false);

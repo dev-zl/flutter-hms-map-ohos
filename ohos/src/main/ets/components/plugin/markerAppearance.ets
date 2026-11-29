@@ -29,6 +29,7 @@ export class MarkerAppearance {
   private expansion: number = 0;
   private scale: number = 1;
   private visible: boolean = false;
+  private requestedVisible: boolean = false;
   private initialized: boolean = false;
   private disposed: boolean = false;
   private timer: number = -1;
@@ -51,6 +52,7 @@ export class MarkerAppearance {
   async configure(data: Record<string, Object>, groundOffset: number, direction: number): Promise<void> {
     const revision = ++this.revision;
     this.options = data['appearance'] as Record<string, Object>;
+    this.requestedVisible = data['visible'] !== false;
     if (this.options['bannerManuallyControlled'] === true || data['visible'] === false) {
       this.autoBannerExpanded = false;
     }
@@ -73,8 +75,21 @@ export class MarkerAppearance {
       if (old) await old.release();
     }
     if (this.disposed || revision !== this.revision) return;
+    this.applyVisibility();
+  }
+
+  setVisibility(visible: boolean, direction: number, groundOffset: number): void {
+    // 首张图片可能还在解码，完成时同样应用最后一次显隐请求。
+    this.requestedVisible = visible;
+    this.targetDirection = direction;
+    this.groundOffset = groundOffset;
+    if (!visible) this.autoBannerExpanded = false;
+    if (this.initialized) this.applyVisibility();
+  }
+
+  private applyVisibility(): void {
     const wasVisible = this.visible;
-    this.visible = data['visible'] !== false;
+    this.visible = this.requestedVisible;
     const first = !this.initialized;
     this.initialized = true;
     const targetExpansion = this.expansionTarget();

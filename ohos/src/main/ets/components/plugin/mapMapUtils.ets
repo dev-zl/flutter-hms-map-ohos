@@ -497,6 +497,19 @@ export class MapUtils implements MethodCallHandler {
     const args = Convert.normalizeCodecValue(call.args) as Record<string, Object>;
     if (!args) { result.success(null); return; }
 
+    const visibility = args['markerVisibility'] as Record<string, boolean> | undefined;
+    if (visibility) {
+      for (const id of Object.keys(visibility)) {
+        const ctrl = this.markerControllers.get(id);
+        if (!ctrl) continue;
+        const visible = visibility[id];
+        ctrl.setMapVisibility(visible, this.markerPanDirection,
+          this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0);
+        this.emojiAnimator.setVisible(id, visible);
+        this.reindexPanMarker(id, ctrl);
+      }
+      this.emojiAnimator.refresh();
+    }
     const toInsert = args[Param.MARKERS_TO_INSERT] as Array<Record<string, Object>>;
     const toUpdate = args[Param.MARKERS_TO_UPDATE] as Array<Record<string, Object>>;
     const toDelete = args[Param.MARKERS_TO_DELETE] as Array<string>;

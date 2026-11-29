@@ -100,6 +100,14 @@ export class MarkerController {
   }
   pan(direction: number, animated: boolean = true): void { this.direction = direction; this.appearance?.pan(direction, animated); }
   needsPanUpdate(): boolean { return this.panEnabled && this.panVisible; }
+  setMapVisibility(visible: boolean, direction: number, groundOffset: number): void {
+    this.marker.setAlpha(visible ? 1 : 0);
+    this.marker.setVisible(visible);
+    this.panVisible = visible;
+    this.direction = direction;
+    this.groundOffset = groundOffset;
+    this.appearance?.setVisibility(visible, direction, groundOffset);
+  }
   eligibleForAutoBanner(): boolean {
     return this.showAnchorDot && this.panVisible && this.hasBannerText &&
       !this.bannerManuallyControlled && !this.bannerExpanded && this.appearance !== null;

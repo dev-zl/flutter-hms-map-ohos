@@ -199,6 +199,7 @@ class MapUtils {
     private void onMethodCallComponents(final MethodCall call, final MethodChannel.Result result) {
         switch (call.method) {
             case Method.MARKERS_UPDATE: {
+                markersUtils.setMarkerVisibility(call.argument("markerVisibility"));
                 markersUtils.insertMulti(call.argument(Param.MARKERS_TO_INSERT), messenger);
                 markersUtils.updateMulti(call.argument(Param.MARKERS_TO_UPDATE));
                 markersUtils.deleteMulti(call.argument(Param.MARKERS_TO_DELETE));

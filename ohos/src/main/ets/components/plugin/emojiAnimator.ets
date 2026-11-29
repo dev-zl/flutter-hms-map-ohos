@@ -118,6 +118,10 @@ export class EmojiAnimator {
     this.refresh();
   }
   setActive(active: boolean): void { this.active = active; this.refresh(); }
+  setVisible(id: string, visible: boolean): void {
+    const entry = this.entries.get(id);
+    if (entry) entry.visible = visible;
+  }
   refresh(): void {
     if (this.disposed) return;
     let bounds: mapCommon.LatLngBounds | undefined;

@@ -241,6 +241,23 @@ class HuaweiMapController {
   /// Updates a marker without rebuilding [HuaweiMap].
   Future<void> updateMarker(Marker marker) => updateMarkers(<Marker>[marker]);
 
+  /// Updates visibility and binary opacity without serializing marker artwork.
+  Future<void> setMarkerVisibility(Map<String, bool> changes) async {
+    if (changes.isEmpty) return;
+    await _HuaweiMapMethodChannel.setChannel(mapId).invokeMethod<void>(
+      _Method.MarkersUpdate, <String, dynamic>{'markerVisibility': changes},
+    );
+    for (final entry in changes.entries) {
+      final id = MarkerId(entry.key);
+      final marker = _commandMarkers[id];
+      if (marker != null) {
+        _commandMarkers[id] = marker.updateCopy(
+          visible: entry.value, alpha: entry.value ? 1 : 0,
+        );
+      }
+    }
+  }
+
   /// Updates markers in one platform-channel call.
   Future<void> updateMarkers(Iterable<Marker> markers) async {
     final Set<Marker> values = markers.toSet();

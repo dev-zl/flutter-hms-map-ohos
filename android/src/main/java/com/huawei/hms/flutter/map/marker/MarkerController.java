@@ -77,6 +77,14 @@ class MarkerController implements MarkerMethods {
         if (banner != null) banner.pan(direction, animated);
     }
 
+    void setMapVisibility(boolean visible, int direction, float groundOffset) {
+        marker.setAlpha(visible ? 1f : 0f);
+        marker.setVisible(visible);
+        if (!visible) autoBannerExpanded = false;
+        if (appearance != null) appearance.syncVisibility(visible, direction, groundOffset);
+        if (banner != null) banner.syncVisibility(direction, bannerExpanded || autoBannerExpanded);
+    }
+
     void groundOffset(float value) {
         if (appearance != null) appearance.setGroundOffset(value);
     }
