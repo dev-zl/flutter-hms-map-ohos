@@ -2,6 +2,8 @@ package com.huawei.hms.flutter.map.map;
 
 import android.opengl.EGL14;
 import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.view.View;
@@ -26,6 +28,8 @@ final class NewMassPointMapRenderer implements Runnable {
     private volatile NewMassPointIndex index;
     private EGLContext context;
     private NewMassPointGlBatch batch;
+    private NewMassPointGl2Batch compatibilityBatch;
+    private EGLDisplay display;
     private boolean usable;
 
     private NewMassPointMapRenderer(View surface, MapController mapRenderer, Unavailable unsupported) {
@@ -64,7 +68,9 @@ final class NewMassPointMapRenderer implements Runnable {
         if (mapRenderer.newMassPointFrame == this) mapRenderer.newMassPointFrame = null;
         Runnable cleanup = () -> {
             if (batch != null && EGL14.eglGetCurrentContext().equals(context)) batch.release();
+            if (compatibilityBatch != null) compatibilityBatch.release(display);
             batch = null;
+            compatibilityBatch = null;
         };
         if (surface instanceof GLSurfaceView) {
             ((GLSurfaceView) surface).queueEvent(cleanup);
@@ -80,23 +86,27 @@ final class NewMassPointMapRenderer implements Runnable {
         if (current == null) return;
         EGLContext active = EGL14.eglGetCurrentContext();
         if (!active.equals(context)) {
+            if (compatibilityBatch != null) compatibilityBatch.release(display);
             context = active;
             batch = null;
+            compatibilityBatch = null;
+            display = EGL14.eglGetCurrentDisplay();
             String version = GLES20.glGetString(GLES20.GL_VERSION);
-            usable = version != null && version.startsWith("OpenGL ES 3.");
-            android.util.Log.d("NewMassPointOverlay", "Map frame context " + version);
-            if (usable) batch = new NewMassPointGlBatch();
+            usable = version != null;
+            if (usable && version.startsWith("OpenGL ES 3.")) batch = new NewMassPointGlBatch();
+            else if (usable) compatibilityBatch = new NewMassPointGl2Batch();
             else surface.post(() -> unsupported.fallback(this));
         }
         if (!usable) return;
-        android.opengl.EGLDisplay display = EGL14.eglGetCurrentDisplay();
-        android.opengl.EGLSurface target = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW);
+        EGLSurface target = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW);
         EGL14.eglQuerySurface(display, target, EGL14.EGL_WIDTH, dimension, 0);
         int width = dimension[0];
         EGL14.eglQuerySurface(display, target, EGL14.EGL_HEIGHT, dimension, 0);
         int height = dimension[0];
-        if (frame.updateRendered(mapRenderer, width, height, surface.getResources().getDisplayMetrics().density)
-                && !batch.draw(current, frame, width, height)) {
+        if (!frame.updateRendered(mapRenderer, width, height, surface.getResources().getDisplayMetrics().density)) return;
+        boolean drawn = batch != null ? batch.draw(current, frame, width, height)
+                : compatibilityBatch.draw(current, frame, width, height);
+        if (!drawn) {
             usable = false;
             surface.post(() -> unsupported.fallback(this));
         }

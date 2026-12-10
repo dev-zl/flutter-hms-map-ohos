@@ -29,7 +29,7 @@ final class NewMassPointGlBatch implements NewMassPointIndex.Sink {
     private final boolean[] enabled = new boolean[SWITCHES.length];
     private int program, vao, buffer, viewport, count;
 
-    private static int shader(int type, String text) {
+    static int shader(int type, String text) {
         int id = GLES30.glCreateShader(type);
         GLES30.glShaderSource(id, text);
         GLES30.glCompileShader(id);
