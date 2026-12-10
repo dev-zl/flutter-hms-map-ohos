@@ -57,6 +57,7 @@ part 'src/components/lat_lng.dart';
 part 'src/components/lat_lng_bounds.dart';
 part 'src/components/location.dart';
 part 'src/components/mass_point.dart';
+part 'src/components/new_mass_point_overlay.dart';
 part 'src/components/marker.dart';
 part 'src/components/marker_id.dart';
 part 'src/components/marker_updates.dart';

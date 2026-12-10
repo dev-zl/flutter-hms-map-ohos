@@ -24,6 +24,10 @@ class HuaweiMapController {
 
   final int mapId;
 
+  /// Controls the independent, batched mass-point layer on Android.
+  late final NewMassPointOverlay newMassPointOverlay =
+      NewMassPointOverlay._(mapId);
+
   HuaweiMapController._(
     CameraPosition initialCameraPosition,
     this._huaweiMapState, {

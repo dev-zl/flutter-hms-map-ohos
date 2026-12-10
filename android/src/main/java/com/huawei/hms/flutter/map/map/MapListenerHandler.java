@@ -57,13 +57,17 @@ public class MapListenerHandler implements MapListener {
 
     private final Runnable onCameraIdle;
 
+    private final Runnable onProjectionChanged;
+
     MapListenerHandler(final int id, final MapUtils mapUtils, final MethodChannel mChannel,
-        final Application application, final Runnable onCameraMoveStarted, final Runnable onCameraIdle) {
+        final Application application, final Runnable onCameraMoveStarted, final Runnable onCameraIdle,
+        final Runnable onProjectionChanged) {
         this.id = id;
         this.mChannel = mChannel;
         this.mapUtils = mapUtils;
         this.onCameraMoveStarted = onCameraMoveStarted;
         this.onCameraIdle = onCameraIdle;
+        this.onProjectionChanged = onProjectionChanged;
         logger = HMSLogger.getInstance(application);
     }
 
@@ -211,6 +215,7 @@ public class MapListenerHandler implements MapListener {
 
     @Override
     public void onCameraMove() {
+        onProjectionChanged.run();
         mapUtils.updateMarkerAppearancePositions();
         mapUtils.pruneAutoBannerBatch();
         if (!trackCameraPosition) {
@@ -225,6 +230,7 @@ public class MapListenerHandler implements MapListener {
 
     @Override
     public void onCameraIdle() {
+        onProjectionChanged.run();
         mapUtils.updateMarkerAppearancePositions();
         mapUtils.refreshVisiblePanMarkers();
         mapUtils.scheduleAutoBannerRotation();

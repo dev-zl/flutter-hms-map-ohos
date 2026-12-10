@@ -96,6 +96,8 @@ final class MapController
 
     private final MassPointMarkerOverlay massPointMarkerOverlay;
 
+    private final NewMassPointOverlay newMassPointOverlay;
+
     private final View drawingTouchView;
 
     private final List<LatLng> drawingPoints = new ArrayList<>();
@@ -191,6 +193,7 @@ final class MapController
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         compactness = context.getResources().getDisplayMetrics().density;
         massPointMarkerOverlay = new MassPointMarkerOverlay(compactness);
+        newMassPointOverlay = new NewMassPointOverlay(mapContainer, binaryMessenger, id);
         drawingTouchView = new View(mActivity);
         drawingTouchView.setBackgroundColor(Color.TRANSPARENT);
         drawingTouchView.setClickable(true);
@@ -212,7 +215,8 @@ final class MapController
             methodChannel,
             application,
             () -> massPointMarkerOverlay.setCameraMoving(true),
-            () -> massPointMarkerOverlay.setCameraMoving(false));
+            () -> massPointMarkerOverlay.setCameraMoving(false),
+            newMassPointOverlay::cameraChanged);
         logger = HMSLogger.getInstance(application);
     }
 
@@ -544,6 +548,7 @@ final class MapController
     public void onMapReady(final HuaweiMap huaweiMap) {
         this.huaweiMap = huaweiMap;
         massPointMarkerOverlay.setMap(huaweiMap);
+        newMassPointOverlay.setMap(huaweiMap);
 
         if (allGesturesEnabled != null) {
             logger.startMethodExecutionTimer("MapController-setAllGesturesEnabled");
@@ -633,6 +638,7 @@ final class MapController
         disposed = true;
         drawingTouchView.setOnTouchListener(null);
         drawingPoints.clear();
+        newMassPointOverlay.dispose();
         massPointMarkerOverlay.clear();
         mapUtils.disposeMarkerAppearances();
         methodChannel.setMethodCallHandler(null);
@@ -729,6 +735,7 @@ final class MapController
         logger.startMethodExecutionTimer("MapController-setPadding");
         huaweiMap.setPadding((int) (left * compactness), (int) (top * compactness), (int) (right * compactness),
             (int) (bottom * compactness));
+        newMassPointOverlay.geometryChanged();
         logger.sendSingleEvent("MapController-setPadding");
     }
 
@@ -911,6 +918,7 @@ final class MapController
         if (huaweiMap != null) {
             logger.startMethodExecutionTimer("MapController-setPointToCenter");
             huaweiMap.setPointToCenter(pointToCenter.x, pointToCenter.y);
+            newMassPointOverlay.geometryChanged();
             logger.sendSingleEvent("MapController-setPointToCenter");
         }
     }
@@ -1082,6 +1090,7 @@ final class MapController
             return;
         }
         mapUtils.disposeMarkerAppearances();
+        newMassPointOverlay.dispose();
         mapView.onDestroy();
     }
 
@@ -1132,6 +1141,7 @@ final class MapController
         if (disposed) {
             return;
         }
+        newMassPointOverlay.dispose();
         mapView.onDestroy();
     }
 
