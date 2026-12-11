@@ -10,6 +10,9 @@ import android.widget.FrameLayout;
 import com.huawei.hms.flutter.map.constants.Channel;
 import com.huawei.hms.maps.HuaweiMap;
 
+import java.util.Collections;
+import java.util.Map;
+
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
@@ -23,11 +26,15 @@ final class NewMassPointOverlay {
     private HuaweiMap map;
     private PointView view;
     private NewMassPointIndex dataset;
+    // Builds are ordered by the channel's serial background queue; disposal may run on main.
+    private volatile NewMassPointIndex latest;
+    private final MapUtils mapUtils;
     private NewMassPointMapRenderer renderer;
     private boolean useCanvas;
     private volatile boolean disposed;
 
-    NewMassPointOverlay(FrameLayout container, BinaryMessenger messenger, int mapId) {
+    NewMassPointOverlay(FrameLayout container, BinaryMessenger messenger, int mapId, MapUtils mapUtils) {
+        this.mapUtils = mapUtils;
         this.container = container;
         // Serial decoding and indexing preserve set/clear order without blocking Android's UI thread.
         channel = new MethodChannel(messenger, Channel.CHANNEL + "_" + mapId + "/NewMassPointOverlay",
@@ -36,18 +43,29 @@ final class NewMassPointOverlay {
     }
 
     private void handle(MethodCall call, MethodChannel.Result result) {
-        if (!"setPoints".equals(call.method)) {
+        boolean append = "addPoints".equals(call.method);
+        if (!append && !"setPoints".equals(call.method)) {
             result.notImplemented();
             return;
         }
-        if (!(call.arguments instanceof double[])) {
+        if (append && !(call.arguments instanceof Map)) {
+            result.error("invalid_points", "Expected points and verticalOffset", null);
+            return;
+        }
+        Object payload = append ? call.argument("points") : call.arguments;
+        Object offset = append ? call.argument("verticalOffset") : Integer.valueOf(0);
+        if (!(payload instanceof double[]) || !(offset instanceof Number)) {
             result.error("invalid_points", "Expected a Float64List", null);
             return;
         }
-        double[] values = (double[]) call.arguments;
+        double[] values = (double[]) payload;
+        if (append && values.length == 0) { result.success(null); return; }
         final NewMassPointIndex index;
         try {
-            index = values.length == 0 || disposed ? null : new NewMassPointIndex(values);
+            index = values.length == 0 || disposed ? null
+                    : new NewMassPointIndex(values, append ? latest : null, ((Number) offset).doubleValue());
+            latest = index;
+            if (disposed) latest = null;
         } catch (IllegalArgumentException ex) {
             result.error("invalid_points", ex.getMessage(), null);
             return;
@@ -57,6 +75,7 @@ final class NewMassPointOverlay {
                 result.error("map_disposed", "The map was disposed", null);
                 return;
             }
+            mapUtils.setNewGroundOffsets(index == null ? Collections.emptyMap() : index.groundOffsets);
             dataset = index;
             applyDataset();
             result.success(null);
@@ -128,6 +147,7 @@ final class NewMassPointOverlay {
     void dispose() {
         if (disposed) return;
         disposed = true;
+        latest = null;
         channel.setMethodCallHandler(null);
         dataset = null;
         removeRenderer();

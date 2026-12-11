@@ -46,6 +46,7 @@ public class MarkersUtils {
     private final float density;
     private int panDirection = -1;
     private float lastZoom = Float.NaN, lastBearing = Float.NaN, lastTilt = Float.NaN;
+    private Map<LatLng, Float> newGroundOffsets = Collections.emptyMap();
     private final Map<LatLng, Float> groundOffsets = new HashMap<>();
     // 仅索引需要偏移且业务可见的标记；方向变化时按视野查询，不扫 idsOnMap。
     private static final double PAN_CELL_SIZE = 0.02;
@@ -113,7 +114,7 @@ public class MarkersUtils {
             newMarker, markerBuilder.isClusterable(), huaweiMap, density);
         controller.setAnimationSet(markerBuilder.getAnimationSet());
         controller.configureAppearance(marker,
-            groundOffsets.getOrDefault(controller.position(), 0f), panDirection);
+            groundOffsetAt(controller.position()), panDirection);
 
         MarkerController previous = idsOnMap.remove(id);
         if (previous != null) { emojiAnimator.remove(id); previous.delete(); }
@@ -133,7 +134,7 @@ public class MarkersUtils {
         if (markerController != null) {
             Convert.processMarkerOptions(marker, markerController, messenger);
             markerController.configureAppearance(marker,
-                groundOffsets.getOrDefault(markerController.position(), 0f), panDirection);
+                groundOffsetAt(markerController.position()), panDirection);
             emojiAnimator.configure(markerId, markerController.nativeMarker(), marker);
             reindexPanMarker(markerId, markerController);
         }
@@ -155,7 +156,7 @@ public class MarkersUtils {
             MarkerController controller = idsOnMap.get(entry.getKey());
             if (controller == null) continue;
             controller.setMapVisibility(entry.getValue(), panDirection,
-                    groundOffsets.getOrDefault(controller.position(), 0f));
+                    groundOffsetAt(controller.position()));
             reindexPanMarker(entry.getKey(), controller);
         }
         emojiAnimator.invalidateViewport();
@@ -468,6 +469,23 @@ public class MarkersUtils {
         }
     }
 
+    private float groundOffsetAt(LatLng position) {
+        Float offset = newGroundOffsets.get(position);
+        return offset != null ? offset : groundOffsets.getOrDefault(position, 0f);
+    }
+
+    public void setNewGroundOffsets(Map<LatLng, Float> offsets) {
+        if (newGroundOffsets.isEmpty() && offsets.isEmpty()) return;
+        Map<LatLng, Float> previous = newGroundOffsets;
+        newGroundOffsets = offsets;
+        for (MarkerController controller : idsOnMap.values()) {
+            LatLng position = controller.position();
+            if (!java.util.Objects.equals(previous.get(position), offsets.get(position))) {
+                controller.groundOffset(groundOffsetAt(position));
+            }
+        }
+    }
+
     public void setGroundPoints(List<?> points, float offset) {
         if (points == null) return;
         for (Object value : points) {
@@ -477,7 +495,7 @@ public class MarkersUtils {
                 ((Number) center.get(1)).doubleValue()), offset);
         }
         for (MarkerController controller : idsOnMap.values()) {
-            controller.groundOffset(groundOffsets.getOrDefault(controller.position(), 0f));
+            controller.groundOffset(groundOffsetAt(controller.position()));
         }
     }
 
@@ -500,6 +518,7 @@ public class MarkersUtils {
         panCells.clear();
         panCellById.clear();
         groundOffsets.clear();
+        newGroundOffsets = Collections.emptyMap();
     }
 
     public void startAnimation(final String id) {

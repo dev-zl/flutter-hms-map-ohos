@@ -193,7 +193,6 @@ final class MapController
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         compactness = context.getResources().getDisplayMetrics().density;
         massPointMarkerOverlay = new MassPointMarkerOverlay(compactness);
-        newMassPointOverlay = new NewMassPointOverlay(mapContainer, binaryMessenger, id);
         drawingTouchView = new View(mActivity);
         drawingTouchView.setBackgroundColor(Color.TRANSPARENT);
         drawingTouchView.setClickable(true);
@@ -209,6 +208,7 @@ final class MapController
         this.activityPluginBinding = activityPluginBinding;
         activityHashCode = activityPluginBinding.getActivity().hashCode();
         mapUtils = new MapUtils(methodChannel, compactness, application);
+        newMassPointOverlay = new NewMassPointOverlay(mapContainer, binaryMessenger, id, mapUtils);
         mapListenerHandler = new MapListenerHandler(
             id,
             mapUtils,

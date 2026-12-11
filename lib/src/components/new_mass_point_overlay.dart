@@ -54,5 +54,22 @@ class NewMassPointOverlay {
     return _channel.invokeMethod<void>('setPoints', values);
   }
 
+  /// Appends [latitude, longitude, radius, ARGB] tuples to this map. The
+  /// vertical offset is in logical screen pixels, positive downwards.
+  Future<void> addPackedPoints(Float64List values,
+      {double verticalOffset = 0}) {
+    if (values.length % 4 != 0 ||
+        !verticalOffset.isFinite ||
+        verticalOffset < 0) {
+      throw ArgumentError(
+          'Expected four values per point and a non-negative verticalOffset.');
+    }
+    if (values.isEmpty) return Future<void>.value();
+    return _channel.invokeMethod<void>('addPoints', {
+      'points': values,
+      'verticalOffset': verticalOffset,
+    });
+  }
+
   Future<void> clear() => setPackedPoints(Float64List(0));
 }

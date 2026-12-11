@@ -211,12 +211,12 @@ final class NewMassPointProjection {
         return Math.max(rx, ry) <= 8 * density ? 1 : 2;
     }
 
-    void emit(double worldX, double worldY, double radius, int color, NewMassPointIndex.Sink sink) {
+    void emit(double worldX, double worldY, double radius, int color, double verticalOffset, NewMassPointIndex.Sink sink) {
         double u = (worldX - originX) * scale, v = (worldY - originY) * scale;
         double w = m[6] * u + m[7] * v + m[8];
         if (w <= 0) return;
         float px = (float) ((m[0] * u + m[1] * v + m[2]) / w);
-        float py = (float) ((m[3] * u + m[4] * v + m[5]) / w);
+        float py = (float) ((m[3] * u + m[4] * v + m[5]) / w + verticalOffset * density);
         float r = (float) (radius * density);
         if (px >= -r && py >= -r && px <= width + r && py <= height + r) sink.dot(px, py, r, color);
     }

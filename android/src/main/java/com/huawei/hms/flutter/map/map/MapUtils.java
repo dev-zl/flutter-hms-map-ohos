@@ -55,6 +55,9 @@ class MapUtils {
     void cancelAutoBannerRotation() { markersUtils.cancelAutoBannerRotation(); }
     void pruneAutoBannerBatch() { markersUtils.pruneAutoBannerBatch(); }
     void scheduleAutoBannerRotation() { markersUtils.scheduleAutoBannerRotation(); }
+    void setNewGroundOffsets(java.util.Map<LatLng, Float> offsets) {
+        markersUtils.setNewGroundOffsets(offsets);
+    }
     void setMarkerGroundPoints(List<?> points, float offset) { markersUtils.setGroundPoints(points, offset); }
     void updateMarkerAppearancePositions() { markersUtils.updateAppearancePositions(); }
     void updateHostActivityState(boolean resumed) { markersUtils.emojiAnimator.setActive(resumed); }

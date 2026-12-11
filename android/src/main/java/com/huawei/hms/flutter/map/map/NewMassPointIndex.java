@@ -1,5 +1,11 @@
 package com.huawei.hms.flutter.map.map;
 
+import com.huawei.hms.maps.model.LatLng;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
 /** Immutable after construction. Shared between the background loader and the UI thread. */
 final class NewMassPointIndex {
     private static final int LEAF_CAPACITY = 4;
@@ -9,6 +15,8 @@ final class NewMassPointIndex {
     // The channel owns this primitive buffer exclusively. Replace lat/lng with world x/y in place.
     private final double[] points;
     private final int[] next;
+    private final double[] verticalOffsets;
+    final Map<LatLng, Float> groundOffsets;
 
     private static final class Node {
         int first = -1;
@@ -18,31 +26,49 @@ final class NewMassPointIndex {
         Node[] children;
     }
 
-    NewMassPointIndex(double[] values) {
-        if (values.length % 4 != 0) throw new IllegalArgumentException("Incomplete point tuple");
-        points = values;
+    NewMassPointIndex(double[] values, NewMassPointIndex previous, double verticalOffset) {
+        if (values.length % 4 != 0 || !(verticalOffset >= 0 && verticalOffset <= Float.MAX_VALUE / 2)) {
+            throw new IllegalArgumentException("Invalid points or verticalOffset");
+        }
+        int oldSize = previous == null ? 0 : previous.next.length;
+        points = oldSize == 0 ? values : Arrays.copyOf(previous.points, oldSize * 4 + values.length);
+        if (oldSize != 0) System.arraycopy(values, 0, points, oldSize * 4, values.length);
         next = new int[points.length / 4];
-        for (int i = 0; i < next.length; i++) {
+        if (previous != null && previous.verticalOffsets != null) {
+            verticalOffsets = Arrays.copyOf(previous.verticalOffsets, next.length);
+        } else {
+            verticalOffsets = verticalOffset > 0 ? new double[next.length] : null;
+        }
+        Map<LatLng, Float> offsets = Collections.emptyMap();
+        if (verticalOffsets != null) {
+            Arrays.fill(verticalOffsets, oldSize, next.length, verticalOffset);
+            offsets = previous == null ? new HashMap<>() : new HashMap<>(previous.groundOffsets);
+        }
+        Float markerOffset = (float) verticalOffset;
+        for (int i = oldSize; i < next.length; i++) {
             int offset = i * 4;
-            double lat = points[offset];
-            double lng = points[offset + 1];
-            double radius = points[offset + 2];
-            double color = points[offset + 3];
+            double lat = points[offset], lng = points[offset + 1];
+            double radius = points[offset + 2], color = points[offset + 3];
             if (!(lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
                     && radius > 0 && radius <= Float.MAX_VALUE / 2
                     && color >= 0 && color <= 0xffffffffL && color == (long) color)) {
                 throw new IllegalArgumentException("Invalid point at index " + i);
             }
-
+            if (verticalOffsets != null) {
+                LatLng position = new LatLng(lat, lng);
+                if (verticalOffset > 0) offsets.put(position, markerOffset);
+                else offsets.remove(position);
+            }
             points[offset] = lng == 180 ? 0 : (lng + 180) / 360;
             points[offset + 1] = worldY(lat);
-            insert(root, i, 0, 0, 1, 0);
         }
+        groundOffsets = offsets;
+        for (int i = 0; i < next.length; i++) insert(root, i, 0, 0, 1, 0);
     }
 
     private void insert(Node node, int id, double x, double y, double width, int depth) {
         if (node.first < 0) node.first = id;
-        node.maxRadius = Math.max(node.maxRadius, points[id * 4 + 2]);
+        node.maxRadius = Math.max(node.maxRadius, points[id * 4 + 2] + offsetFor(id));
         if (node.children == null && (node.size < LEAF_CAPACITY || depth == MAX_DEPTH)) {
             next[id] = node.head;
             node.head = id;
@@ -107,9 +133,13 @@ final class NewMassPointIndex {
         }
     }
 
+    private double offsetFor(int id) {
+        return verticalOffsets == null ? 0 : verticalOffsets[id];
+    }
+
     private void emit(int id, int copy, NewMassPointProjection frame, Sink sink) {
         int offset = id * 4;
         frame.emit(points[offset] + copy, points[offset + 1], points[offset + 2],
-                (int) (long) points[offset + 3], sink);
+                (int) (long) points[offset + 3], offsetFor(id), sink);
     }
 }
