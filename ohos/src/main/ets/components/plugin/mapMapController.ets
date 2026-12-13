@@ -390,7 +390,11 @@ export class MapController implements MethodCallHandler {
 
   // ========== Initial inserts from creationParams ==========
 
-  initMarkers(markers: Array<Record<string, Object>>): void { this.mapUtils.initMarkers(markers); }
+  initMarkers(markers: Array<Record<string, Object>>): void {
+    this.mapUtils.initMarkers(markers).catch((e: Error) => {
+      hilog.error(0x0000, TAG, `initMarkers failed: ${e.message}`);
+    });
+  }
   initPolylines(polylines: Array<Record<string, Object>>): void { this.mapUtils.initPolylines(polylines); }
   initPolygons(polygons: Array<Record<string, Object>>): void { this.mapUtils.initPolygons(polygons); }
   initCircles(circles: Array<Record<string, Object>>): void { this.mapUtils.initCircles(circles); }

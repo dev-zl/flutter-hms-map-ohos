@@ -66,10 +66,12 @@ export class MapListenerHandler {
 
     this.bindVoid('cameraMove', () => {
       this.mapUtils.pruneAutoBannerBatch();
-      if (!this.trackCameraPosition) return;
+      if (!this.trackCameraPosition && !this.mapUtils.hasMarkerZoomWork()) return;
       try {
         const cp = this.mapUtils.getCameraPosition();
         if (cp) {
+          this.mapUtils.onMarkerZoom(cp.zoom);
+          if (!this.trackCameraPosition) return;
           const args: Record<string, Object> = {};
           args[Param.POSITION] = ToJson.cameraPosition(cp);
           this.invokeMethod(Method.CAMERA_ON_MOVE, args);
@@ -80,6 +82,10 @@ export class MapListenerHandler {
     });
 
     this.bindVoid('cameraIdle', () => {
+      if (this.mapUtils.hasMarkerZoomWork()) {
+        const zoom = this.mapUtils.getCameraPosition()?.zoom;
+        if (zoom !== undefined) this.mapUtils.onMarkerZoom(zoom);
+      }
       this.mapUtils.refreshVisiblePanMarkers();
       this.mapUtils.scheduleAutoBannerRotation();
       hilog.info(0x0000, TAG, `cameraIdle fired for map ${this.mapId}`);

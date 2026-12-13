@@ -57,6 +57,9 @@ async function resolveIcon(
 }
 
 export class MarkerController {
+  minShowMapZoom: number | undefined = undefined;
+
+  needsZoomEffects(): boolean { return this.emojiEnabled || this.appearance !== null; }
   nativeMarker(): map.Marker { return this.marker; }
   private emojiEnabled: boolean = false;
   private marker: map.Marker;
@@ -100,10 +103,9 @@ export class MarkerController {
   }
   pan(direction: number, animated: boolean = true): void { this.direction = direction; this.appearance?.pan(direction, animated); }
   needsPanUpdate(): boolean { return this.panEnabled && this.panVisible; }
-  setMapVisibility(visible: boolean, direction: number, groundOffset: number): void {
-    this.marker.setAlpha(visible ? 1 : 0);
-    this.marker.setVisible(visible);
-    this.panVisible = visible;
+  applyVisibility(visible: boolean, direction: number, groundOffset: number, writeMarker: boolean): void {
+    if (writeMarker) this.marker.setVisible(visible);
+    this.panVisible = visible && this.marker.getAlpha() > 0;
     this.direction = direction;
     this.groundOffset = groundOffset;
     this.appearance?.setVisibility(visible, direction, groundOffset);

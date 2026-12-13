@@ -43,6 +43,8 @@ import java.util.Map;
 public class MarkersUtils {
     private HuaweiMap huaweiMap;
     public final EmojiAnimator emojiAnimator = new EmojiAnimator();
+    private final MarkerZoomIndex zoomIndex = new MarkerZoomIndex();
+    private final java.util.Set<MarkerController> positionedMarkers = new java.util.HashSet<>();
     private final float density;
     private int panDirection = -1;
     private float lastZoom = Float.NaN, lastBearing = Float.NaN, lastTilt = Float.NaN;
@@ -106,21 +108,36 @@ public class MarkersUtils {
         final String id = Convert.processMarkerOptions(marker, markerBuilder, messenger);
         final MarkerOptions options = markerBuilder.build();
 
+        Double minimum = minZoom(marker);
+        boolean visible = !Boolean.FALSE.equals(marker.get("visible"));
+        if (visible && minimum != null && zoomIndex.isEmpty()) refreshZoom(huaweiMap.getCameraPosition().zoom);
+        boolean eligible = zoomIndex.eligible(minimum, options.getPosition());
+        if (!eligible) options.visible(false);
         logger.startMethodExecutionTimer("addMarker");
         final Marker newMarker = huaweiMap.addMarker(options);
         logger.sendSingleEvent("addMarker");
 
         final MarkerController controller = new MarkerController(
             newMarker, markerBuilder.isClusterable(), huaweiMap, density);
-        controller.setAnimationSet(markerBuilder.getAnimationSet());
-        controller.configureAppearance(marker,
+        controller.minShowMapZoom = minimum;
+        Map<String, Object> display = withVisibility(marker, visible && eligible);
+        if (markerBuilder.getAnimationSet() != null) controller.setAnimationSet(markerBuilder.getAnimationSet());
+        controller.configureAppearance(display,
             groundOffsetAt(controller.position()), panDirection);
 
         MarkerController previous = idsOnMap.remove(id);
-        if (previous != null) { emojiAnimator.remove(id); previous.delete(); }
+        if (previous != null) {
+            if (previous.minShowMapZoom != null) zoomIndex.remove(id, previous.minShowMapZoom, previous.position());
+            positionedMarkers.remove(previous);
+            ids.remove(previous.getMapMarkerId());
+            emojiAnimator.remove(id);
+            previous.delete();
+        }
+        if (visible && minimum != null) zoomIndex.insert(id, minimum, controller.position());
+        trackPositionedMarker(controller);
         idsOnMap.put(id, controller);
         // 标记交给原生地图管理，动画调度器只负责更新其图标。
-        emojiAnimator.configure(id, newMarker, marker);
+        emojiAnimator.configure(id, newMarker, display);
         ids.put(newMarker.getId(), id);
         reindexPanMarker(id, controller);
     }
@@ -132,12 +149,59 @@ public class MarkersUtils {
         final String markerId = getId(marker);
         final MarkerController markerController = idsOnMap.get(markerId);
         if (markerController != null) {
-            Convert.processMarkerOptions(marker, markerController, messenger);
-            markerController.configureAppearance(marker,
+            Double minimum = minZoom(marker);
+            boolean visible = !Boolean.FALSE.equals(marker.get("visible"));
+            if (markerController.minShowMapZoom != null) zoomIndex.remove(markerId, markerController.minShowMapZoom, markerController.position());
+            markerController.minShowMapZoom = minimum;
+            LatLng position = marker.containsKey(Param.POSITION)
+                    ? Convert.toLatLng(marker.get(Param.POSITION)) : markerController.position();
+            if (visible && minimum != null) {
+                if (zoomIndex.isEmpty()) refreshZoom(huaweiMap.getCameraPosition().zoom);
+                zoomIndex.insert(markerId, minimum, position);
+            }
+            Map<String, Object> display = withVisibility(marker, visible && zoomIndex.eligible(minimum, position));
+            Convert.processMarkerOptions(display, markerController, messenger);
+            markerController.configureAppearance(display,
                 groundOffsetAt(markerController.position()), panDirection);
-            emojiAnimator.configure(markerId, markerController.nativeMarker(), marker);
+            emojiAnimator.configure(markerId, markerController.nativeMarker(), display);
+            trackPositionedMarker(markerController);
             reindexPanMarker(markerId, markerController);
         }
+    }
+
+    private static Map<String, Object> withVisibility(Map<String, Object> data, boolean visible) {
+        if (Boolean.valueOf(visible).equals(data.get(Param.VISIBLE))) return data;
+        Map<String, Object> copy = new HashMap<>(data);
+        copy.put(Param.VISIBLE, visible);
+        return copy;
+    }
+
+    private static Double minZoom(Map<String, Object> marker) {
+        Object value = marker.get("minShowMapZoom");
+        if (!(value instanceof Number)) return null;
+        double level = ((Number) value).doubleValue();
+        return Double.isNaN(level) || Double.isInfinite(level) ? null : level;
+    }
+
+    private void trackPositionedMarker(MarkerController controller) {
+        if (controller.hasPositionedAppearance() && controller.nativeMarker().isVisible()) {
+            positionedMarkers.add(controller);
+        } else {
+            positionedMarkers.remove(controller);
+        }
+    }
+
+    private void refreshZoom(float zoom) {
+        zoomIndex.move(zoom, huaweiMap.getProjection().getVisibleRegion().latLngBounds, this::applyZoom);
+    }
+
+    private void applyZoom(String id, boolean eligible) {
+        MarkerController controller = idsOnMap.get(id);
+        if (controller == null) return;
+        emojiAnimator.invalidateViewport();
+        controller.applyVisibility(eligible, panDirection, groundOffsetAt(controller.position()));
+        trackPositionedMarker(controller);
+        reindexPanMarker(id, controller);
     }
 
     public void updateMulti(final List<HashMap<String, Object>> marker) {
@@ -155,8 +219,18 @@ public class MarkersUtils {
         for (Map.Entry<String, Boolean> entry : changes.entrySet()) {
             MarkerController controller = idsOnMap.get(entry.getKey());
             if (controller == null) continue;
-            controller.setMapVisibility(entry.getValue(), panDirection,
+            if (controller.minShowMapZoom != null) {
+                if (entry.getValue()) {
+                    if (zoomIndex.isEmpty()) refreshZoom(huaweiMap.getCameraPosition().zoom);
+                    zoomIndex.insert(entry.getKey(), controller.minShowMapZoom, controller.position());
+                } else {
+                    zoomIndex.remove(entry.getKey(), controller.minShowMapZoom, controller.position());
+                }
+            }
+            controller.setAlpha(entry.getValue() ? 1f : 0f);
+            controller.applyVisibility(entry.getValue() && zoomIndex.eligible(controller.minShowMapZoom, controller.position()), panDirection,
                     groundOffsetAt(controller.position()));
+            trackPositionedMarker(controller);
             reindexPanMarker(entry.getKey(), controller);
         }
         emojiAnimator.invalidateViewport();
@@ -178,6 +252,8 @@ public class MarkersUtils {
             removePanMarker(id);
             if (markerController != null) {
 
+                if (markerController.minShowMapZoom != null) zoomIndex.remove(id, markerController.minShowMapZoom, markerController.position());
+                positionedMarkers.remove(markerController);
                 logger.startMethodExecutionTimer("removeMarker");
                 markerController.delete();
                 logger.sendSingleEvent("removeMarker");
@@ -246,6 +322,14 @@ public class MarkersUtils {
         final String id = ids.get(idOnMap);
         if (id == null) {
             return;
+        }
+
+        MarkerController controller = idsOnMap.get(id);
+        if (controller != null && controller.minShowMapZoom != null && zoomIndex.isShown(id)) {
+            zoomIndex.remove(id, controller.minShowMapZoom, controller.position());
+            controller.setPosition(latLng);
+            zoomIndex.insert(id, controller.minShowMapZoom, latLng);
+            applyZoom(id, zoomIndex.isShown(id));
         }
 
         final Map<String, Object> args = new HashMap<>();
@@ -502,11 +586,12 @@ public class MarkersUtils {
     public void updateAppearancePositions() {
         if (huaweiMap == null) return;
         com.huawei.hms.maps.model.CameraPosition camera = huaweiMap.getCameraPosition();
+        if (!zoomIndex.isEmpty()) refreshZoom(camera.zoom);
         if (camera.zoom == lastZoom && camera.bearing == lastBearing && camera.tilt == lastTilt) return;
         lastZoom = camera.zoom;
         lastBearing = camera.bearing;
         lastTilt = camera.tilt;
-        for (MarkerController controller : idsOnMap.values()) controller.updateAppearancePosition();
+        for (MarkerController controller : positionedMarkers) controller.updateAppearancePosition();
     }
 
     public void disposeAppearances() {
@@ -515,6 +600,7 @@ public class MarkersUtils {
         bannerHandler.removeCallbacks(closeAutoBannerBatch);
         autoBannerBatch.clear();
         for (MarkerController controller : idsOnMap.values()) controller.disposeAppearance();
+        positionedMarkers.clear();
         panCells.clear();
         panCellById.clear();
         groundOffsets.clear();

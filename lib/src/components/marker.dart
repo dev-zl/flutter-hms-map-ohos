@@ -23,6 +23,7 @@ class Marker {
   final MarkerId markerId;
 
   /// 原生表情动画的共享帧描述。传空 Map 表示使用普通图标。
+  final double? minShowMapZoom;
   final Map<String, dynamic> emojiAnimation;
 
   /// Position of a marker.
@@ -141,6 +142,7 @@ class Marker {
     this.anchorDotSize = 8,
     this.anchorDotColor,
     this.anchorDotOffset = Offset.zero,
+    this.minShowMapZoom,
     this.emojiAnimation = const {},
   });
 
@@ -176,10 +178,15 @@ class Marker {
     double? anchorDotSize,
     int? anchorDotColor,
     Offset? anchorDotOffset,
+    // Omission keeps the old threshold. Passing null clears it.
+    double? minShowMapZoom = double.nan,
     Map<String, dynamic>? emojiAnimation,
   }) {
     return Marker(
       markerId: markerId,
+      minShowMapZoom: minShowMapZoom?.isNaN == true
+          ? this.minShowMapZoom
+          : minShowMapZoom,
       emojiAnimation: emojiAnimation ?? this.emojiAnimation,
       position: position ?? this.position,
       infoWindow: infoWindow ?? this.infoWindow,
@@ -228,6 +235,7 @@ class Marker {
     }
     return other is Marker &&
         mapEquals(emojiAnimation, other.emojiAnimation) &&
+        minShowMapZoom == other.minShowMapZoom &&
         markerId == other.markerId &&
         position == other.position &&
         infoWindow == other.infoWindow &&

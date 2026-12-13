@@ -1,3 +1,5 @@
+import { MarkerAppearance } from './markerAppearance';
+import { MarkerZoomIndex } from './markerZoomIndex';
 /*
  * Copyright 2020-2024. Huawei Technologies Co., Ltd. All rights reserved.
  *
@@ -66,14 +68,6 @@ function describeIcon(iconData: Object | undefined | null): string {
   return type;
 }
 
-function describeMarker(data: Record<string, Object>): string {
-  return `id=${String(data[Param.MARKER_ID] ?? '')} ` +
-    `position=${JSON.stringify(data[Param.POSITION] ?? data[Param.LAT_LNG])} ` +
-    `clusterable=${String(data[Param.CLUSTERABLE] ?? false)} ` +
-    `visible=${String(data[Param.VISIBLE] ?? true)} ` +
-    `icon=${describeIcon(data[Param.ICON])}`;
-}
-
 function describeTileProvider(provider: Object | undefined | null): string {
   if (provider === undefined || provider === null) return 'none';
   if (Array.isArray(provider)) return `List<Tile>(count=${(provider as Array<Object>).length})`;
@@ -98,6 +92,8 @@ export class MapUtils implements MethodCallHandler {
   private methodChannel: MethodChannel | null = null;
 
   private markerControllers: Map<string, MarkerController> = new Map();
+  private markerZoom = new MarkerZoomIndex();
+  private markerWrites: Promise<void> = Promise.resolve();
   private markerPanDirection: number = -1;
   // 只把需要偏移且业务可见的标记放进网格，方向变化时按视野取候选标记。
   private readonly panCellSize: number = 0.02;
@@ -489,100 +485,164 @@ export class MapUtils implements MethodCallHandler {
   // ====================== Marker update ======================
 
   private handleMarkerUpdate(call: MethodCall, result: MethodResult): void {
-    hilog.info(
-      0x0000,
-      TAG,
-      `handleMarkerUpdate rawArgsType=${call.args instanceof Map ? 'Map' : typeof call.args}`
-    );
     const args = Convert.normalizeCodecValue(call.args) as Record<string, Object>;
     if (!args) { result.success(null); return; }
+    this.queueMarkerWrite(() => this.applyMarkerUpdates(args))
+      .then(() => result.success(null))
+      .catch((e: Error) => result.error('MARKER_UPDATE_FAILED', e.message, null));
+  }
 
+  private queueMarkerWrite(action: () => Promise<void>): Promise<void> {
+    // Preserve channel ordering even when a threshold change replaces a native marker.
+    const task = this.markerWrites.then(action);
+    this.markerWrites = task.catch(() => {});
+    return task;
+  }
+
+  private async applyMarkerUpdates(args: Record<string, Object>): Promise<void> {
     const visibility = args['markerVisibility'] as Record<string, boolean> | undefined;
     if (visibility) {
       for (const id of Object.keys(visibility)) {
         const ctrl = this.markerControllers.get(id);
         if (!ctrl) continue;
-        const visible = visibility[id];
-        ctrl.setMapVisibility(visible, this.markerPanDirection,
-          this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0);
-        this.emojiAnimator.setVisible(id, visible);
-        this.reindexPanMarker(id, ctrl);
+        const requested = visibility[id];
+        ctrl.nativeMarker().setAlpha(requested ? 1 : 0);
+        if (requested && ctrl.minShowMapZoom !== undefined &&
+            (!this.engineZoom(ctrl.minShowMapZoom) || ctrl.needsZoomEffects())) this.syncFirstMarkerZoom();
+        this.indexZoom(id, ctrl, requested);
+        const visible = this.eligible(ctrl.minShowMapZoom) && requested;
+        ctrl.nativeMarker().setVisible(this.engineZoom(ctrl.minShowMapZoom) ? requested : visible);
+        this.applyZoomEffects(id, ctrl, visible, false);
       }
-      this.emojiAnimator.refresh();
     }
-    const toInsert = args[Param.MARKERS_TO_INSERT] as Array<Record<string, Object>>;
-    const toUpdate = args[Param.MARKERS_TO_UPDATE] as Array<Record<string, Object>>;
-    const toDelete = args[Param.MARKERS_TO_DELETE] as Array<string>;
-    hilog.info(
-      0x0000,
-      TAG,
-      `handleMarkerUpdate normalizedKeys=${Object.keys(args).join(',')} ` +
-      `insert=${Array.isArray(toInsert) ? toInsert.length : 0} ` +
-      `update=${Array.isArray(toUpdate) ? toUpdate.length : 0} ` +
-      `delete=${Array.isArray(toDelete) ? toDelete.length : 0}`
-    );
 
-    const tasks: Array<Promise<void>> = [];
-    if (Array.isArray(toInsert)) {
-      for (const item of toInsert) {
-        hilog.info(0x0000, TAG, `marker insert payload ${describeMarker(item)}`);
-        tasks.push(this.addMarker(item));
-      }
+    const inserts = args[Param.MARKERS_TO_INSERT] as Array<Record<string, Object>>;
+    if (inserts) await this.addMarkerBatch(inserts);
+    const updates = args[Param.MARKERS_TO_UPDATE] as Array<Record<string, Object>>;
+    if (updates) {
+      for (const item of updates) await this.updateMarker(item[Param.MARKER_ID] as string, item);
     }
-    if (Array.isArray(toUpdate)) {
-      for (const item of toUpdate) {
-        const dartId = item[Param.MARKER_ID] as string ?? '';
-        hilog.info(0x0000, TAG, `marker update payload ${describeMarker(item)}`);
-        const ctrl = this.markerControllers.get(dartId);
-        if (ctrl) {
-          ctrl.update(item);
-          this.emojiAnimator.configure(dartId, ctrl.nativeMarker(), item);
-          ctrl.setGroundOffset(this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0);
-          this.reindexPanMarker(dartId, ctrl);
-          if (item[Param.CLUSTERABLE] !== undefined) {
-            const clusterable = item[Param.CLUSTERABLE] as boolean;
-            if (clusterable) {
-              this.clusterableMarkers.set(dartId, ctrl.getPosition());
-            } else {
-              this.clusterableMarkers.delete(dartId);
-            }
-            this.scheduleClusterRebuild();
-          } else if (item[Param.POSITION] !== undefined && this.clusterableMarkers.has(dartId)) {
-            this.clusterableMarkers.set(dartId, ctrl.getPosition());
-            this.scheduleClusterRebuild();
-          }
+    const deletes = args[Param.MARKERS_TO_DELETE] as Array<string>;
+    if (deletes) {
+      for (const id of deletes) this.deleteMarker(id);
+    }
+  }
+
+  private async updateMarker(dartId: string, item: Record<string, Object>): Promise<void> {
+    const ctrl = this.markerControllers.get(dartId);
+    if (ctrl) {
+      const level = this.readMinZoom(item);
+      if (level !== ctrl.minShowMapZoom &&
+          (this.engineZoom(level) || this.engineZoom(ctrl.minShowMapZoom))) {
+        // MarkerOptions.minZoom is a creation option; keep the Dart ID across replacement.
+        await this.addMarker(item);
+        return;
+      }
+      this.unindexZoom(dartId, ctrl);
+      ctrl.minShowMapZoom = level;
+      const requested = item[Param.VISIBLE] !== false;
+      if (level !== undefined && (!this.engineZoom(level) || ctrl.needsZoomEffects() ||
+          MarkerAppearance.enabled(item) || typeof (item['emojiAnimation'] as Record<string, Object> | undefined)?.['directory'] === 'string')) {
+        this.syncFirstMarkerZoom();
+      }
+      const visible = this.eligible(level) && requested;
+      item[Param.VISIBLE] = this.engineZoom(level) ? requested : visible;
+      ctrl.update(item);
+      item[Param.VISIBLE] = visible;
+      this.emojiAnimator.configure(dartId, ctrl.nativeMarker(), item);
+      ctrl.setGroundOffset(this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0);
+      this.registerZoom(dartId, ctrl, requested, visible);
+      if (item[Param.CLUSTERABLE] !== undefined) {
+        const clusterable = item[Param.CLUSTERABLE] as boolean;
+        if (clusterable) {
+          this.clusterableMarkers.set(dartId, ctrl.getPosition());
         } else {
-          hilog.warn(0x0000, TAG, `marker update ignored: controller not found for dartId=${dartId}`);
+          this.clusterableMarkers.delete(dartId);
         }
+        this.scheduleClusterRebuild();
+      } else if (item[Param.POSITION] !== undefined && this.clusterableMarkers.has(dartId)) {
+        this.clusterableMarkers.set(dartId, ctrl.getPosition());
+        this.scheduleClusterRebuild();
       }
+    } else {
+      hilog.warn(0x0000, TAG, `marker update ignored: controller not found for dartId=${dartId}`);
     }
-    if (Array.isArray(toDelete)) {
-      for (const dartId of toDelete) {
-        const ctrl = this.markerControllers.get(dartId);
-        if (ctrl) {
-          const nativeId = ctrl.getNativeId();
-          // 移除标记前停止动画，并解除对共享帧资源的引用。
-          this.emojiAnimator.remove(dartId);
-          ctrl.delete();
-          this.markerControllers.delete(dartId);
-          this.removePanMarker(dartId);
-          if (nativeId) this.nativeToDartId.delete(nativeId);
-          if (this.clusterableMarkers.delete(dartId)) {
-            this.scheduleClusterRebuild();
-          }
-          hilog.info(0x0000, TAG, `marker deleted dartId=${dartId} nativeId=${nativeId}`);
-        } else {
-          hilog.warn(0x0000, TAG, `marker delete ignored: controller not found for dartId=${dartId}`);
-        }
+  }
+
+  private deleteMarker(dartId: string): void {
+    const ctrl = this.markerControllers.get(dartId);
+    if (ctrl) {
+      const nativeId = ctrl.getNativeId();
+      // 移除标记前停止动画，并解除对共享帧资源的引用。
+      this.emojiAnimator.remove(dartId);
+      this.unindexZoom(dartId, ctrl);
+      ctrl.delete();
+      this.markerControllers.delete(dartId);
+      this.removePanMarker(dartId);
+      if (nativeId) this.nativeToDartId.delete(nativeId);
+      if (this.clusterableMarkers.delete(dartId)) {
+        this.scheduleClusterRebuild();
       }
+      hilog.info(0x0000, TAG, `marker deleted dartId=${dartId} nativeId=${nativeId}`);
+    } else {
+      hilog.warn(0x0000, TAG, `marker delete ignored: controller not found for dartId=${dartId}`);
     }
-    Promise.all(tasks).then(() => {
-      hilog.info(0x0000, TAG, `handleMarkerUpdate completed insertTasks=${tasks.length}`);
-      result.success(null);
-    }).catch((e: Error) => {
-      hilog.warn(0x0000, TAG, `${call.method} batch failed: ${e.message}`);
-      result.success(null);
+  }
+
+  private readMinZoom(data: Record<string, Object>): number | undefined {
+    const level = data['minShowMapZoom'];
+    return typeof level === 'number' && Number.isFinite(level) ? level : undefined;
+  }
+
+  private engineZoom(level: number | undefined): boolean {
+    return SDK_API_VERSION >= 23 && level !== undefined && level <= 20;
+  }
+
+  private syncFirstMarkerZoom(): void {
+    if (!this.markerZoom.isEmpty()) return;
+    const zoom = this.getCameraPosition()?.zoom;
+    if (zoom !== undefined) this.onMarkerZoom(zoom);
+  }
+
+  private eligible(level: number | undefined): boolean {
+    return level === undefined || this.markerZoom.zoom >= level;
+  }
+
+  hasMarkerZoomWork(): boolean { return !this.markerZoom.isEmpty(); }
+
+  onMarkerZoom(zoom: number): void {
+    this.markerZoom.move(zoom, (id: string, eligible: boolean) => {
+      const ctrl = this.markerControllers.get(id);
+      if (ctrl) this.applyZoomEffects(id, ctrl, eligible, !this.engineZoom(ctrl.minShowMapZoom));
     });
+  }
+
+  private applyZoomEffects(id: string, ctrl: MarkerController, visible: boolean, writeMarker: boolean): void {
+    ctrl.applyVisibility(visible, this.markerPanDirection,
+      this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0, writeMarker);
+    this.emojiAnimator.setVisible(id, visible && ctrl.nativeMarker().getAlpha() > 0);
+    this.reindexPanMarker(id, ctrl);
+  }
+
+  private unindexZoom(id: string, ctrl: MarkerController): void {
+    if (ctrl.minShowMapZoom !== undefined) this.markerZoom.remove(id, ctrl.minShowMapZoom);
+  }
+
+  private indexZoom(id: string, ctrl: MarkerController, requested: boolean): void {
+    const level = ctrl.minShowMapZoom;
+    if (level === undefined || (this.engineZoom(level) && !ctrl.needsZoomEffects())) return;
+    if (requested) this.markerZoom.insert(id, level);
+    else this.markerZoom.remove(id, level);
+  }
+
+  private registerZoom(id: string, ctrl: MarkerController, requested: boolean, visible: boolean): void {
+    const level = ctrl.minShowMapZoom;
+    if (level !== undefined && (!this.engineZoom(level) || ctrl.needsZoomEffects())) {
+      this.indexZoom(id, ctrl, requested);
+      this.applyZoomEffects(id, ctrl, visible, !this.engineZoom(level));
+    } else {
+      this.reindexPanMarker(id, ctrl);
+    }
   }
 
   // ====================== Polyline update ======================
@@ -827,16 +887,18 @@ export class MapUtils implements MethodCallHandler {
     if (!controller) return;
     try {
       const dartId = (data[Param.MARKER_ID] as string) ?? '';
-      hilog.info(0x0000, TAG, `addMarker start ${describeMarker(data)}`);
       const opts = Convert.toMarkerOptions(data);
+      const level = this.readMinZoom(data);
+      const requestedVisible = opts.visible !== false;
+      if (SDK_API_VERSION >= 23 && level !== undefined) {
+        opts.minZoom = Math.max(2, Math.min(20, level));
+      }
       const iconData = data[Param.ICON];
       if (iconData !== undefined && iconData !== null) {
         if (Convert.isFromBytesIcon(iconData)) {
-          hilog.info(0x0000, TAG, `addMarker resolving bytes icon dartId=${dartId} ${describeIcon(iconData)}`);
           const pixelMap = await Convert.fromBytesToPixelMap(iconData);
           if (pixelMap) {
             opts.icon = pixelMap;
-            hilog.info(0x0000, TAG, `addMarker bytes icon resolved dartId=${dartId}`);
           } else {
             hilog.warn(0x0000, TAG, `addMarker bytes icon unresolved dartId=${dartId}`);
           }
@@ -844,44 +906,43 @@ export class MapUtils implements MethodCallHandler {
           const ref = Convert.parseAssetIcon(iconData);
           if (ref) {
             const path = this.assetResolver(ref.assetName, ref.packageName);
-            hilog.info(0x0000, TAG, `addMarker resolving asset icon dartId=${dartId} asset=${ref.assetName} path=${path}`);
             const pixelMap = await Convert.fromAssetToPixelMap(this.context, path);
             if (pixelMap) {
               opts.icon = pixelMap;
-              hilog.info(0x0000, TAG, `addMarker asset icon resolved dartId=${dartId}`);
             } else {
               hilog.warn(0x0000, TAG, `addMarker asset icon unresolved dartId=${dartId} path=${path}`);
             }
           }
-        } else {
-          hilog.info(0x0000, TAG, `addMarker using default marker icon dartId=${dartId} ${describeIcon(iconData)}`);
         }
       }
-      hilog.info(
-        0x0000,
-        TAG,
-        `addMarker calling MapKit dartId=${dartId} position=${JSON.stringify(opts.position)} ` +
-        `hasIcon=${opts.icon !== undefined} clickable=${String(opts.clickable)} visible=${String(opts.visible)}`
-      );
       if (controller !== this.mapController) return;
+      if (level !== undefined && !this.engineZoom(level)) this.syncFirstMarkerZoom();
+      if (!this.engineZoom(level)) opts.visible = requestedVisible && this.eligible(level);
       const marker = await controller.addMarker(opts);
       if (controller !== this.mapController) { marker.remove(); return; }
       const id = dartId.length > 0 ? dartId : (marker.getId() ?? `m_${Date.now()}`);
       const markerController = new MarkerController(marker, this.context, this.assetResolver);
       const previous = this.markerControllers.get(id);
-      if (previous) { this.emojiAnimator.remove(id); previous.delete(); }
+      if (previous) {
+        this.unindexZoom(id, previous);
+        this.nativeToDartId.delete(previous.getNativeId());
+        this.emojiAnimator.remove(id);
+        previous.delete();
+      }
+      markerController.minShowMapZoom = level;
+      if (level !== undefined && (!this.engineZoom(level) || MarkerAppearance.enabled(data) ||
+          typeof (data['emojiAnimation'] as Record<string, Object> | undefined)?.['directory'] === 'string')) {
+        this.syncFirstMarkerZoom();
+      }
+      const visible = requestedVisible && this.eligible(level);
+      data[Param.VISIBLE] = visible;
       this.markerControllers.set(id, markerController);
       this.emojiAnimator.configure(id, marker, data);
       markerController.configureAppearance(data,
         this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection);
-      this.reindexPanMarker(id, markerController);
+      this.registerZoom(id, markerController, requestedVisible, visible);
       const nativeId = marker.getId() ?? '';
       if (nativeId) this.nativeToDartId.set(nativeId, id);
-      hilog.info(
-        0x0000,
-        TAG,
-        `addMarker success dartId=${id} nativeId=${nativeId} totalMarkers=${this.markerControllers.size}`
-      );
 
       // Apply animation immediately after creation (Dart sends Param.ANIMATION inline).
       const animRaw = data[Param.ANIMATION];
@@ -892,13 +953,15 @@ export class MapUtils implements MethodCallHandler {
         this.markerControllers.get(id)!.update(animOnly);
       }
 
-      if ((data[Param.CLUSTERABLE] as boolean) === true) {
+      if (data[Param.CLUSTERABLE] === true) {
         this.clusterableMarkers.set(id, opts.position);
-        hilog.info(0x0000, TAG, `addMarker clusterable registered dartId=${id} clusterableCount=${this.clusterableMarkers.size}`);
+        this.scheduleClusterRebuild();
+      } else if (previous && this.clusterableMarkers.delete(id)) {
         this.scheduleClusterRebuild();
       }
     } catch (e) {
       hilog.error(0x0000, TAG, `addMarker error: ${e}`);
+      throw e as Error;
     }
   }
 
@@ -1019,7 +1082,20 @@ export class MapUtils implements MethodCallHandler {
   // ====================== Init from creationParams ======================
 
   async initMarkers(markers: Array<Record<string, Object>>): Promise<void> {
-    for (const m of markers) await this.addMarker(m);
+    await this.queueMarkerWrite(() => this.addMarkerBatch(markers));
+  }
+
+  private async addMarkerBatch(markers: Array<Record<string, Object>>): Promise<void> {
+    // SDK promises may resolve without yielding the ArkUI thread. Yield during long
+    // imports so input, map rendering and the watchdog can run between slices.
+    let sliceStart = Date.now();
+    for (let i = 0; i < markers.length; i++) {
+      await this.addMarker(markers[i]);
+      if (markers.length > 1 && (Date.now() - sliceStart >= 8 || (i + 1) % 64 === 0)) {
+        await new Promise<void>(resolve => setTimeout(resolve, 16));
+        sliceStart = Date.now();
+      }
+    }
   }
   async initPolylines(polylines: Array<Record<string, Object>>): Promise<void> {
     for (const p of polylines) await this.addPolyline(p);
@@ -1182,6 +1258,7 @@ export class MapUtils implements MethodCallHandler {
     this.heatMapControllers.forEach(c => c.delete());
 
     this.markerControllers.clear();
+    this.markerZoom = new MarkerZoomIndex();
     this.panCells.clear();
     this.panCellById.clear();
     this.markerGroundOffsets.clear();

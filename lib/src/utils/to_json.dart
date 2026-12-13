@@ -50,6 +50,7 @@ List<dynamic> patternToJson(List<PatternItem> patterns) {
 
 Map<String, dynamic> markerToJson(Marker marker) {
   final Map<String, dynamic> json = <String, dynamic>{
+    if (marker.minShowMapZoom != null) 'minShowMapZoom': marker.minShowMapZoom,
     // 空 Map 也要发送，用于移除上一份动画配置。
     'emojiAnimation': marker.emojiAnimation,
   };

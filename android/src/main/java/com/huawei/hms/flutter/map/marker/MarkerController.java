@@ -23,6 +23,10 @@ import com.huawei.hms.maps.model.animation.AnimationSet;
 
 class MarkerController implements MarkerMethods {
 
+    Double minShowMapZoom;
+
+    boolean hasPositionedAppearance() { return appearance != null || banner != null; }
+
     private final Marker marker;
     Marker nativeMarker() { return marker; }
     private LatLng logicalPosition;
@@ -77,8 +81,7 @@ class MarkerController implements MarkerMethods {
         if (banner != null) banner.pan(direction, animated);
     }
 
-    void setMapVisibility(boolean visible, int direction, float groundOffset) {
-        marker.setAlpha(visible ? 1f : 0f);
+    void applyVisibility(boolean visible, int direction, float groundOffset) {
         marker.setVisible(visible);
         if (!visible) autoBannerExpanded = false;
         if (appearance != null) appearance.syncVisibility(visible, direction, groundOffset);
