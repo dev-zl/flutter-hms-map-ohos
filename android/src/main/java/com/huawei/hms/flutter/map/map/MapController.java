@@ -97,6 +97,7 @@ final class MapController
     private final MassPointMarkerOverlay massPointMarkerOverlay;
 
     private final NewMassPointOverlay newMassPointOverlay;
+    private final TerritoryLabelLayout territoryLabels;
 
     private final View drawingTouchView;
 
@@ -209,6 +210,7 @@ final class MapController
         activityHashCode = activityPluginBinding.getActivity().hashCode();
         mapUtils = new MapUtils(methodChannel, compactness, application);
         newMassPointOverlay = new NewMassPointOverlay(mapContainer, binaryMessenger, id, mapUtils);
+        territoryLabels = new TerritoryLabelLayout(methodChannel, compactness);
         mapListenerHandler = new MapListenerHandler(
             id,
             mapUtils,
@@ -216,7 +218,10 @@ final class MapController
             application,
             () -> massPointMarkerOverlay.setCameraMoving(true),
             () -> massPointMarkerOverlay.setCameraMoving(false),
-            newMassPointOverlay::cameraChanged);
+            () -> {
+                newMassPointOverlay.cameraChanged();
+                territoryLabels.cameraChanged(huaweiMap);
+            });
         logger = HMSLogger.getInstance(application);
     }
 
@@ -377,6 +382,10 @@ final class MapController
     @Override
     public void onMethodCall(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
         switch (call.method) {
+            case "territoryLabels#set":
+                territoryLabels.replace(call.argument("layout"), huaweiMap);
+                result.success(null);
+                break;
             case "map#emojiStats":
                 result.success(mapUtils.emojiStats());
                 break;

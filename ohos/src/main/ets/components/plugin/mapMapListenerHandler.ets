@@ -29,6 +29,8 @@ import { Method } from './constants/Method';
 import { Param } from './constants/Param';
 import { ToJson } from './utils/ToJson';
 import { MapUtils } from './mapMapUtils';
+import { TerritoryLabelLayout } from './territoryLabelLayout';
+import { HmsMap } from './HmsMap';
 
 const TAG: string = '[MapListener]';
 
@@ -40,13 +42,15 @@ export class MapListenerHandler {
   private readonly mapId: number;
   private readonly mapUtils: MapUtils;
   private readonly channel: MethodChannel;
+  readonly territoryLabels: TerritoryLabelLayout;
   private trackCameraPosition: boolean = false;
   private eventManager: map.MapEventManager | null = null;
 
   // Keep references to the listener callbacks so we can off() them on dispose.
   private listeners: Array<EventBinding> = [];
 
-  constructor(mapId: number, mapUtils: MapUtils, channel: MethodChannel) {
+  constructor(mapId: number, mapUtils: MapUtils, channel: MethodChannel, host: HmsMap) {
+    this.territoryLabels = new TerritoryLabelLayout(host, channel);
     this.mapId = mapId;
     this.mapUtils = mapUtils;
     this.channel = channel;
@@ -65,6 +69,7 @@ export class MapListenerHandler {
     });
 
     this.bindVoid('cameraMove', () => {
+      this.territoryLabels.cameraChanged();
       this.mapUtils.pruneAutoBannerBatch();
       if (!this.trackCameraPosition && !this.mapUtils.hasMarkerZoomWork()) return;
       try {
@@ -82,6 +87,7 @@ export class MapListenerHandler {
     });
 
     this.bindVoid('cameraIdle', () => {
+      this.territoryLabels.cameraChanged();
       if (this.mapUtils.hasMarkerZoomWork()) {
         const zoom = this.mapUtils.getCameraPosition()?.zoom;
         if (zoom !== undefined) this.mapUtils.onMarkerZoom(zoom);
@@ -93,6 +99,7 @@ export class MapListenerHandler {
     });
 
     this.bindVoid('cameraMoveCancel', () => {
+      this.territoryLabels.cameraChanged();
       this.invokeMethod(Method.CAMERA_ON_MOVE_CANCELED, null);
     });
 

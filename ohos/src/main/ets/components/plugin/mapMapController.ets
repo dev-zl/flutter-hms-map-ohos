@@ -80,7 +80,7 @@ export class MapController implements MethodCallHandler {
     this.hmsMap.setMethodChannel(channel);
     this.mapUtils.setMethodChannel(channel);
     this.mapUtils.setMapController(this.mapController);
-    this.mapListenerHandler = new MapListenerHandler(this.id, this.mapUtils, channel);
+    this.mapListenerHandler = new MapListenerHandler(this.id, this.mapUtils, channel, this.hmsMap);
     const eventManager = this.mapController.getEventManager();
     if (eventManager) {
       hilog.info(0x0000, TAG, `eventManager ready id=${this.id}; initializing listeners`);
@@ -104,6 +104,12 @@ export class MapController implements MethodCallHandler {
     const normalizedArgs = Convert.normalizeCodecValue(call.args);
 
     switch (call.method) {
+      case 'territoryLabels#set': {
+        const args = normalizedArgs as Record<string, Object>;
+        this.mapListenerHandler?.territoryLabels.replace(args['layout'] as Float64Array);
+        result.success(null);
+        break;
+      }
       case 'map#emojiStats':
         result.success(this.mapUtils.emojiAnimator.stats()); break;
       case Method.MAP_WAIT_FOR_MAP:
