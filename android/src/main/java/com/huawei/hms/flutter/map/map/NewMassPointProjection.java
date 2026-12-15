@@ -211,6 +211,17 @@ final class NewMassPointProjection {
         return Math.max(rx, ry) <= 8 * density ? 1 : 2;
     }
 
+    // The label quad remains horizontal even when the ground plane rotates.
+    boolean labelCenter(double worldX, double worldY, float[] center) {
+        double dx = worldX - originX;
+        double u = (dx - Math.rint(dx)) * scale, v = (worldY - originY) * scale;
+        double w = m[6] * u + m[7] * v + m[8];
+        if (w <= 0) return false;
+        center[0] = (float) ((m[0] * u + m[1] * v + m[2]) / w);
+        center[1] = (float) ((m[3] * u + m[4] * v + m[5]) / w);
+        return true;
+    }
+
     void emit(double worldX, double worldY, double radius, int color, double verticalOffset, NewMassPointIndex.Sink sink) {
         double u = (worldX - originX) * scale, v = (worldY - originY) * scale;
         double w = m[6] * u + m[7] * v + m[8];

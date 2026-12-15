@@ -25,8 +25,6 @@ class MarkerController implements MarkerMethods {
 
     Double minShowMapZoom;
 
-    boolean hasPositionedAppearance() { return appearance != null || banner != null; }
-
     private final Marker marker;
     Marker nativeMarker() { return marker; }
     private LatLng logicalPosition;
@@ -60,15 +58,14 @@ class MarkerController implements MarkerMethods {
             if (appearance == null) {
                 appearance = new MarkerAppearance(map, marker, density, logicalPosition, data);
             }
-            appearance.configure(data, logicalPosition, groundOffset, direction);
+            appearance.configure(data, groundOffset, direction);
         } else if (appearance != null) {
             appearance.dispose();
             appearance = null;
-            marker.setPosition(logicalPosition);
         }
         if (!emoji && MarkerBanner.enabled(data)) {
             if (banner == null) banner = new MarkerBanner(map, marker, density);
-            banner.configure(data, direction, autoBannerExpanded);
+            banner.configure(data, direction, autoBannerExpanded, appearance);
         } else if (banner != null) {
             banner.dispose();
             banner = null;
@@ -89,12 +86,9 @@ class MarkerController implements MarkerMethods {
     }
 
     void groundOffset(float value) {
-        if (appearance != null) appearance.setGroundOffset(value);
-    }
-
-    void updateAppearancePosition() {
-        if (appearance != null) appearance.updatePositions();
-        if (banner != null) banner.updatePosition();
+        if (appearance == null) return;
+        appearance.setGroundOffset(value);
+        if (banner != null) banner.updateAnchors();
     }
 
     LatLng position() { return logicalPosition; }
@@ -193,8 +187,12 @@ class MarkerController implements MarkerMethods {
 
     @Override
     public void setPosition(final LatLng position) {
+        // 只有业务位置真正变化时才同步头像、定位点和横幅的经纬度。
+        if (position.equals(logicalPosition)) return;
         logicalPosition = position;
         marker.setPosition(position);
+        if (appearance != null) appearance.setPosition(position);
+        if (banner != null) banner.setPosition(position);
     }
 
     @Override

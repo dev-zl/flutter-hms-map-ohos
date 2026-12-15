@@ -28,11 +28,13 @@ import { MethodChannel } from '@ohos/flutter_ohos';
 import PlatformView, { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/PlatformView';
 import { Method } from './constants/Method';
 import { Param } from './constants/Param';
+import { TerritoryLabelSurface } from './territoryLabelLayout';
 import { ToJson } from './utils/ToJson';
 
 const TAG: string = '[HmsMap]';
 
 export class HmsMap extends PlatformView {
+  readonly territorySurface: TerritoryLabelSurface = new TerritoryLabelSurface();
   private mapOptions: mapCommon.MapOptions;
   private mapCallback: AsyncCallback<map.MapComponentController>;
   private mapController: map.MapComponentController | null = null;
@@ -290,20 +292,31 @@ struct HmsMapHost {
   params: Params = {} as Params;
 
   build() {
-    MapComponent({
-      mapOptions: getMapOptionsFromParams(this.params),
-      mapCallback: getMapCallbackFromParams(this.params)
-    })
-      .width('100%')
-      .height('100%')
-      .zIndex(99)
-      .onAppear(() => {
-        getHmsMapFromParams(this.params).setUIContext(this.getUIContext());
-        hilog.info(0x0000, TAG, 'MapComponent onAppear');
+    Stack() {
+      MapComponent({
+        mapOptions: getMapOptionsFromParams(this.params),
+        mapCallback: getMapCallbackFromParams(this.params)
       })
-      .onTouch((event: TouchEvent) => {
-        getHmsMapFromParams(this.params).handleTouch(event, this.getUIContext());
-      })
+        .width('100%')
+        .height('100%')
+        .zIndex(99)
+        .onAppear(() => {
+          getHmsMapFromParams(this.params).setUIContext(this.getUIContext());
+          hilog.info(0x0000, TAG, 'MapComponent onAppear');
+        })
+        .onTouch((event: TouchEvent) => {
+          getHmsMapFromParams(this.params).handleTouch(event, this.getUIContext());
+        })
+      // 单独的透明绘制层不参与手势命中，地图和绘制触点仍由 MapComponent 处理。
+      Stack() {}
+        .width('100%')
+        .height('100%')
+        .zIndex(100)
+        .hitTestBehavior(HitTestMode.None)
+        .drawModifier(getHmsMapFromParams(this.params).territorySurface)
+    }
+    .width('100%')
+    .height('100%')
   }
 }
 

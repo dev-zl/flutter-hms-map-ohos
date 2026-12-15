@@ -9,7 +9,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.Point;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.text.TextPaint;
@@ -17,7 +16,7 @@ import android.text.TextUtils;
 import android.view.animation.AccelerateDecelerateInterpolator;
 
 import com.huawei.hms.maps.HuaweiMap;
-import com.huawei.hms.maps.Projection;
+import com.huawei.hms.maps.model.BitmapDescriptor;
 import com.huawei.hms.maps.model.BitmapDescriptorFactory;
 import com.huawei.hms.maps.model.LatLng;
 import com.huawei.hms.maps.model.Marker;
@@ -40,13 +39,12 @@ final class MarkerBanner {
     private static final float EXTRA_WIDTH_PX = 30;
     private static final float RIGHT_EXTRA_WIDTH_PX = 20;
     private static final float TEXT_GAP = 6;
-    private static final int CAP_ALIGNMENT_PX = 12;
-    // Keep the right banner's visible connection aligned with the marker center.
-    private static final float RIGHT_CAP_EXTRA_ALIGNMENT_FRACTION = .15f;
+    private static final int LEFT_CAP_ALIGNMENT_PX = 12;
 
     private final HuaweiMap map;
     private final Marker marker;
     private final float density;
+    private MarkerAppearance appearance;
     private Marker leftBanner;
     private Marker rightBanner;
     private ValueAnimator positionAnimator;
@@ -54,22 +52,21 @@ final class MarkerBanner {
     private BannerBitmap leftArtwork;
     private BannerBitmap leftMovingArtwork;
     private BannerBitmap rightArtwork;
+    private BannerBitmap rightMovingArtwork;
     private float revealProgress;
     private String title = "";
     private String subtitle = "";
     private int color;
     private int direction = -1;
     private boolean expanded;
-    private boolean configured;
     private boolean disposed;
     private float iconWidth;
     private float iconHeight;
     private float anchorX;
     private float anchorY;
-    private float leftWidthPx;
-    private float rightWidthPx;
+    private float switchDistancePx;
     private float switchProgress;
-    private int previousDirection;
+    private boolean showingIncoming;
     private boolean switching;
 
     static boolean enabled(Map<?, ?> data) {
@@ -89,20 +86,28 @@ final class MarkerBanner {
         this.density = density;
     }
 
-    void configure(Map<?, ?> data, int requestedDirection, boolean autoExpanded) {
+    void configure(Map<?, ?> data, int requestedDirection, boolean autoExpanded, MarkerAppearance avatar) {
+        this.appearance = avatar;
         Map<?, ?> appearance = (Map<?, ?>) data.get("appearance");
         List<?> anchor = (List<?>) data.get("anchor");
-        byte[] icon = (byte[]) ((List<?>) data.get("icon")).get(1);
-        BitmapFactory.Options bounds = new BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(icon, 0, icon.length, bounds);
+        float newIconWidth, newIconHeight;
+        if (avatar != null) {
+            // 同一张头像已经读过尺寸，避免为横幅再次解码图片头。
+            newIconWidth = avatar.iconWidth();
+            newIconHeight = avatar.iconHeight();
+        } else {
+            byte[] icon = (byte[]) ((List<?>) data.get("icon")).get(1);
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(icon, 0, icon.length, bounds);
+            newIconWidth = bounds.outWidth / density;
+            newIconHeight = bounds.outHeight / density;
+        }
 
         String newTitle = text(appearance.get("bannerTitle")).toUpperCase(Locale.ROOT);
         String newSubtitle = text(appearance.get("bannerSubtitle"));
         int newColor = appearance.get("bannerColor") instanceof Number
             ? ((Number) appearance.get("bannerColor")).intValue() : 0xFFFFC200;
-        float newIconWidth = bounds.outWidth / density;
-        float newIconHeight = bounds.outHeight / density;
         float newAnchorX = ((Number) anchor.get(0)).floatValue();
         float newAnchorY = ((Number) anchor.get(1)).floatValue();
         boolean artworkChanged = !newTitle.equals(title) || !newSubtitle.equals(subtitle)
@@ -116,53 +121,47 @@ final class MarkerBanner {
         iconHeight = newIconHeight;
         anchorX = newAnchorX;
         anchorY = newAnchorY;
-        direction = requestedDirection;
-
-        if (leftBanner == null || rightBanner == null) {
-            createMarkers();
-            artworkChanged = true;
-        }
-        if (artworkChanged) updateArtwork();
+        if (artworkChanged) clearArtwork();
         syncVisibility(requestedDirection, autoExpanded || Boolean.TRUE.equals(appearance.get("bannerExpanded")));
     }
 
     void syncVisibility(int requestedDirection, boolean shouldExpand) {
+        if (disposed) return;
+        boolean changed = expanded != shouldExpand;
+        expanded = shouldExpand;
+        if ((!expanded && leftBanner == null) || !marker.isVisible()) {
+            direction = requestedDirection;
+            revealProgress = expanded ? 1 : 0;
+            releaseBanners();
+            return;
+        }
+        if (changed || direction != requestedDirection) stopAnimations();
         direction = requestedDirection;
+        if (leftBanner == null) createMarkers();
         syncMarkerProperties();
-        updatePositions();
-
-        if (!configured) {
-            expanded = shouldExpand;
-            otherBanner(direction).setVisible(false);
-            configured = true;
-            if (expanded && marker.isVisible()) {
-                animateReveal(1, EXPAND_DURATION);
-            } else {
-                revealProgress = expanded ? 1 : 0;
-            }
-        } else if (shouldExpand != expanded) {
-            expanded = shouldExpand;
-            if (marker.isVisible()) {
-                animateReveal(expanded ? 1 : 0,
-                    expanded ? EXPAND_DURATION : COLLAPSE_DURATION);
-            } else {
-                revealProgress = expanded ? 1 : 0;
-            }
+        if (changed) {
+            animateReveal(expanded ? 1 : 0, expanded ? EXPAND_DURATION : COLLAPSE_DURATION);
+        } else if (switching) {
+            applyMovingArtwork();
+        } else if (revealAnimator != null) {
+            applyArtwork(banner(direction), drawBanner(direction > 0, revealProgress));
+        } else if (expanded) {
+            showSettledBanner();
         } else {
-            banner(direction).setVisible(expanded && marker.isVisible());
-            otherBanner(direction).setVisible(false);
+            releaseBanners();
         }
     }
 
     void setAutoExpanded(boolean value) {
         if (disposed || expanded == value) return;
-        // 自动轮播不承接上一次左右切换的中间位置；先停止旧动画，
-        // 避免旧回调继续移动横幅，或把另一侧横幅重新显示出来。
+        syncVisibility(direction, value);
+    }
+
+    private void stopAnimations() {
         if (positionAnimator != null) {
-            positionAnimator.removeAllUpdateListeners();
-            positionAnimator.removeAllListeners();
-            positionAnimator.cancel();
+            ValueAnimator previous = positionAnimator;
             positionAnimator = null;
+            previous.cancel();
         }
         if (revealAnimator != null) {
             ValueAnimator previous = revealAnimator;
@@ -170,93 +169,80 @@ final class MarkerBanner {
             previous.cancel();
         }
         switching = false;
-        otherBanner(direction).setVisible(false);
-        restoreArtwork(otherBanner(direction), -direction);
-        // 每次自动展开都从头像处重新揭开，并恢复当前方向的图片锚点。
-        // 只更新位置不足以清除旧的切换状态和展开进度。
-        if (value) revealProgress = 0;
-        restoreArtwork(banner(direction), direction);
-        syncMarkerProperties();
-        updatePositions();
-        expanded = value;
-        if (marker.isVisible()) {
-            animateReveal(value ? 1 : 0, value ? EXPAND_DURATION : COLLAPSE_DURATION, true);
-        } else {
-            revealProgress = value ? 1 : 0;
-        }
     }
 
     void pan(int requestedDirection, boolean animated) {
         if (disposed || requestedDirection == direction) return;
-        if (revealAnimator != null) {
-            ValueAnimator animator = revealAnimator;
-            revealAnimator = null;
-            animator.cancel();
-            revealProgress = expanded ? 1 : 0;
-            restoreArtwork(banner(direction), direction);
-            if (!expanded) banner(direction).setVisible(false);
-        }
-        if (positionAnimator != null) positionAnimator.cancel();
-        Marker outgoing = banner(direction);
-        previousDirection = direction;
+        stopAnimations();
         direction = requestedDirection;
-        Marker incoming = banner(direction);
-
-        if (expanded && marker.isVisible()) {
-            if (animated) {
-                switching = true;
-                switchProgress = 0;
-                applyArtwork(leftBanner, leftMovingArtwork);
-                outgoing.setVisible(true);
-                incoming.setVisible(false);
-                outgoing.setAlpha(marker.getAlpha());
-                incoming.setAlpha(marker.getAlpha());
-                updatePositions();
-                positionAnimator = ValueAnimator.ofFloat(0, 1);
-                positionAnimator.setDuration(DIRECTION_DURATION);
-                positionAnimator.setInterpolator(new AccelerateDecelerateInterpolator());
-                positionAnimator.addUpdateListener(value -> {
-                    switchProgress = (float) value.getAnimatedValue();
-                    updatePositions();
-                    outgoing.setVisible(switchProgress < .5f);
-                    incoming.setVisible(switchProgress >= .5f);
-                });
-                positionAnimator.addListener(new AnimatorListenerAdapter() {
-                    @Override public void onAnimationEnd(Animator animation) {
-                        if (disposed) return;
-                        switching = false;
-                        outgoing.setVisible(false);
-                        outgoing.setAlpha(marker.getAlpha());
-                        incoming.setAlpha(marker.getAlpha());
-                        restoreArtwork(leftBanner, -1);
-                        updatePositions();
-                    }
-                });
-                positionAnimator.start();
-            } else {
-                switching = false;
-                outgoing.setVisible(false);
-                incoming.setVisible(true);
-                updatePositions();
-            }
-        } else {
-            switching = false;
-            updatePositions();
+        revealProgress = expanded ? 1 : 0;
+        if (!expanded || leftBanner == null) {
+            releaseBanners();
+            return;
         }
+        if (!animated) {
+            showSettledBanner();
+            return;
+        }
+
+        switching = true;
+        showingIncoming = false;
+        switchProgress = 0;
+        applyMovingArtwork();
+        Marker outgoing = otherBanner(direction);
+        Marker incoming = banner(direction);
+        outgoing.setVisible(true);
+        incoming.setVisible(false);
+        ValueAnimator animator = ValueAnimator.ofFloat(0, 1);
+        positionAnimator = animator;
+        animator.setDuration(DIRECTION_DURATION);
+        animator.setInterpolator(new AccelerateDecelerateInterpolator());
+        animator.addUpdateListener(value -> {
+            switchProgress = (float) value.getAnimatedValue();
+            // 只移动正在显示的那一侧。跨过中点时先定位再切换，避免露出旧位置。
+            boolean next = switchProgress >= .5f;
+            updateMovingAnchor(next);
+            if (next != showingIncoming) {
+                showingIncoming = next;
+                outgoing.setVisible(!next);
+                incoming.setVisible(next);
+            }
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (disposed || positionAnimator != animation) return;
+                positionAnimator = null;
+                switching = false;
+                restoreArtwork(incoming, direction);
+            }
+        });
+        animator.start();
     }
 
-    void updatePosition() {
-        if (disposed) return;
-        updatePositions();
+    void setPosition(LatLng position) {
+        if (leftBanner == null) return;
+        leftBanner.setPosition(position);
+        rightBanner.setPosition(position);
     }
 
     void dispose() {
-        if (disposed) return;
         disposed = true;
-        if (positionAnimator != null) positionAnimator.cancel();
-        if (revealAnimator != null) revealAnimator.cancel();
-        if (leftBanner != null) leftBanner.remove();
-        if (rightBanner != null) rightBanner.remove();
+        releaseBanners();
+    }
+
+    // 自动轮播时只有当前批次需要地图标记和位图，收起或缩放隐藏后立即释放。
+    private void releaseBanners() {
+        if (leftBanner == null) return;
+        stopAnimations();
+        leftBanner.remove();
+        rightBanner.remove();
+        leftBanner = rightBanner = null;
+        clearArtwork();
+    }
+
+    private void clearArtwork() {
+        leftArtwork = rightArtwork = null;
+        leftMovingArtwork = rightMovingArtwork = null;
     }
 
     private void createMarkers() {
@@ -267,28 +253,31 @@ final class MarkerBanner {
             .anchorMarker(.5f, .5f).clickable(false).clusterable(false).visible(false));
     }
 
-    private void updateArtwork() {
-        leftArtwork = drawBanner(false, 1);
-        leftMovingArtwork = drawBanner(false, 1, false);
-        rightArtwork = drawBanner(true, 1);
-        restoreArtwork(leftBanner, -1);
-        restoreArtwork(rightBanner, 1);
-        if (switching) applyArtwork(leftBanner, leftMovingArtwork);
-        leftWidthPx = leftArtwork.capsuleWidthPx;
-        rightWidthPx = rightArtwork.capsuleWidthPx;
-        if (revealAnimator != null) {
-            applyArtwork(banner(direction), drawBanner(direction > 0, revealProgress));
-        }
+    private void showSettledBanner() {
+        revealProgress = 1;
+        otherBanner(direction).setVisible(false);
+        restoreArtwork(banner(direction), direction);
+        banner(direction).setVisible(true);
+    }
+
+    private void applyMovingArtwork() {
+        if (leftMovingArtwork == null) leftMovingArtwork = drawBanner(false, 1, false);
+        if (rightMovingArtwork == null) rightMovingArtwork = drawBanner(true, 1, false);
+        switchDistancePx = (leftMovingArtwork.capsuleWidthPx + rightMovingArtwork.capsuleWidthPx) / 2
+            - iconWidth * density;
+        applyArtwork(leftBanner, leftMovingArtwork);
+        applyArtwork(rightBanner, rightMovingArtwork);
     }
 
     private void restoreArtwork(Marker target, int value) {
-        BannerBitmap artwork = value > 0 ? rightArtwork : leftArtwork;
-        applyArtwork(target, artwork);
+        if (value > 0 && rightArtwork == null) rightArtwork = drawBanner(true, 1);
+        if (value < 0 && leftArtwork == null) leftArtwork = drawBanner(false, 1);
+        applyArtwork(target, value > 0 ? rightArtwork : leftArtwork);
     }
 
     private void applyArtwork(Marker target, BannerBitmap artwork) {
-        target.setIcon(BitmapDescriptorFactory.fromBitmap(artwork.bitmap));
-        target.setMarkerAnchor(artwork.anchorX, artwork.anchorY);
+        target.setIcon(artwork.icon);
+        updateAnchor(target, artwork);
     }
 
     private BannerBitmap drawBanner(boolean toRight, float progress) {
@@ -334,10 +323,12 @@ final class MarkerBanner {
             ? capRight + (startX + capsuleWidthPx - capRight) * progress : capRight;
         RectF capsule = new RectF(left, 0, right, capsuleHeight);
         canvas.save();
-        if (!toRight && clipAtMarkerCenter) canvas.clipRect(0, 0, centerX, capsuleHeight);
+        // 静止和展开时，头像负责外侧圆边。横幅仅绘制朝文字的一侧，避免两道圆边。
+        if (clipAtMarkerCenter) {
+            canvas.clipRect(toRight ? centerX : 0, 0, toRight ? bitmapWidth : centerX, capsuleHeight);
+        }
         canvas.drawRoundRect(capsule,
             capsuleHeight / 2, capsuleHeight / 2, background);
-        canvas.restore();
 
         float textX = toRight
             ? markerX + iconWidthPx + textGap
@@ -362,9 +353,7 @@ final class MarkerBanner {
         subtitlePaint.setAlpha(textAlpha);
         Path textClip = new Path();
         textClip.addRoundRect(capsule, capsuleHeight / 2, capsuleHeight / 2, Path.Direction.CW);
-        canvas.save();
         canvas.clipPath(textClip);
-        if (!toRight && clipAtMarkerCenter) canvas.clipRect(0, 0, centerX, capsuleHeight);
         float textTop = (capsuleHeight - textHeight) / 2;
         for (String line : titleLines) {
             canvas.drawText(line, textX, textTop - titlePaint.ascent(), titlePaint);
@@ -411,61 +400,50 @@ final class MarkerBanner {
         rightBanner.setZIndex(zIndex);
         leftBanner.setAlpha(marker.getAlpha());
         rightBanner.setAlpha(marker.getAlpha());
-        if (!marker.isVisible()) {
-            leftBanner.setVisible(false);
-            rightBanner.setVisible(false);
+    }
+
+    void updateAnchors() {
+        if (disposed || leftBanner == null) return;
+        if (switching) {
+            updateMovingAnchor(showingIncoming);
+        } else if (revealAnimator == null) {
+            updateAnchor(banner(direction), direction > 0 ? rightArtwork : leftArtwork);
         }
     }
 
-    private void updatePositions() {
-        LatLng position = marker.getPosition();
-        Projection projection = map.getProjection();
-        Point base = projection.toScreenLocation(position);
-        int rightAlignmentPx = CAP_ALIGNMENT_PX
-            + Math.round(iconWidth * density * RIGHT_CAP_EXTRA_ALIGNMENT_FRACTION);
-        // 横幅按头像锚点定位，再校正圆头在屏幕上的接合位置。
-        int bannerY = Math.round(base.y + (.5f - anchorY) * iconHeight * density);
-        if (!switching) {
-            leftBanner.setPosition(projection.fromScreenLocation(new Point(
-                base.x - CAP_ALIGNMENT_PX, bannerY)));
-            rightBanner.setPosition(projection.fromScreenLocation(new Point(
-                base.x - rightAlignmentPx, bannerY)));
-            return;
+    private void updateMovingAnchor(boolean incoming) {
+        int side = incoming ? direction : -direction;
+        updateAnchor(banner(side), side > 0 ? rightMovingArtwork : leftMovingArtwork);
+    }
+
+    private void updateAnchor(Marker target, BannerBitmap artwork) {
+        // 横幅和头像使用同一经纬度。切换方向及展开期间也只移动屏幕锚点。
+        int x = appearance == null ? 0 : appearance.offsetXPx();
+        int y = appearance == null ? 0 : appearance.offsetYPx();
+        // 右展位图的圆心已经对准头像，沿用旧坐标投影的左移量会让圆底露到头像外。
+        if (target == leftBanner) x -= LEFT_CAP_ALIGNMENT_PX;
+        y += Math.round((.5f - anchorY) * iconHeight * density);
+        if (switching) {
+            float progress = target == banner(direction) ? switchProgress - 1 : switchProgress;
+            x += Math.round(direction * switchDistancePx * progress);
         }
-        float distance = (leftWidthPx + rightWidthPx) / 2 - iconWidth * density;
-        int side = direction > 0 ? 1 : -1;
-        banner(previousDirection).setPosition(projection.fromScreenLocation(new Point(
-            Math.round(base.x + side * distance * switchProgress)
-                - (previousDirection > 0 ? rightAlignmentPx : CAP_ALIGNMENT_PX),
-            bannerY)));
-        banner(direction).setPosition(projection.fromScreenLocation(new Point(
-            Math.round(base.x - side * distance * (1 - switchProgress))
-                - (direction > 0 ? rightAlignmentPx : CAP_ALIGNMENT_PX),
-            bannerY)));
+        target.setMarkerAnchor(artwork.anchorX - (float) x / artwork.width,
+            artwork.anchorY - (float) y / artwork.height);
     }
 
     private void animateReveal(float targetProgress, long duration) {
-        animateReveal(targetProgress, duration, false);
-    }
-
-    private void animateReveal(float targetProgress, long duration, boolean followMarker) {
-        if (revealAnimator != null) {
-            ValueAnimator previous = revealAnimator;
-            revealAnimator = null;
-            previous.cancel();
-        }
         Marker target = banner(direction);
+        otherBanner(direction).setVisible(false);
         applyArtwork(target, drawBanner(direction > 0, revealProgress));
-        target.setVisible(marker.isVisible());
+        target.setVisible(true);
         ValueAnimator animator = ValueAnimator.ofFloat(revealProgress, targetProgress);
         revealAnimator = animator;
         animator.setDuration(duration);
         animator.setInterpolator(new AccelerateDecelerateInterpolator());
         animator.addUpdateListener(value -> {
-            // 自动收起可能与头像的 450ms 左右偏移动画重叠，逐帧跟随真实头像位置。
-            // 仅作用于当前自动横幅，不扫描标记集合；手动展开沿用原行为。
-            if (followMarker) updatePositions();
-            revealProgress = (float) value.getAnimatedValue();
+            float next = (float) value.getAnimatedValue();
+            if (next == revealProgress || next == targetProgress) return;
+            revealProgress = next;
             applyArtwork(target, drawBanner(direction > 0, revealProgress));
         });
         animator.addListener(new AnimatorListenerAdapter() {
@@ -473,8 +451,8 @@ final class MarkerBanner {
                 if (disposed || revealAnimator != animation) return;
                 revealAnimator = null;
                 revealProgress = targetProgress;
-                restoreArtwork(target, direction);
-                if (!expanded || !marker.isVisible()) target.setVisible(false);
+                if (expanded && marker.isVisible()) restoreArtwork(target, direction);
+                else releaseBanners();
             }
         });
         animator.start();
@@ -493,13 +471,16 @@ final class MarkerBanner {
     }
 
     private static final class BannerBitmap {
-        final Bitmap bitmap;
+        final BitmapDescriptor icon;
+        final int width, height;
         final float anchorX;
         final float anchorY;
         final float capsuleWidthPx;
 
         BannerBitmap(Bitmap bitmap, float anchorX, float anchorY, float capsuleWidthPx) {
-            this.bitmap = bitmap;
+            this.icon = BitmapDescriptorFactory.fromBitmap(bitmap);
+            this.width = bitmap.getWidth();
+            this.height = bitmap.getHeight();
             this.anchorX = anchorX;
             this.anchorY = anchorY;
             this.capsuleWidthPx = capsuleWidthPx;

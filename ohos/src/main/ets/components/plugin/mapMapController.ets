@@ -92,7 +92,9 @@ export class MapController implements MethodCallHandler {
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
-    hilog.info(0x0000, TAG, `onMethodCall id=${this.id} method=${call.method}`);
+    if (call.method !== 'territoryLabels#image') {
+      hilog.info(0x0000, TAG, `onMethodCall id=${this.id} method=${call.method}`);
+    }
     if (this.disposed) {
       result.error('DISPOSED', 'MapController has been disposed', null);
       return;
@@ -108,6 +110,18 @@ export class MapController implements MethodCallHandler {
         const args = normalizedArgs as Record<string, Object>;
         this.mapListenerHandler?.territoryLabels.replace(args['layout'] as Float64Array);
         result.success(null);
+        break;
+      }
+      case 'territoryLabels#image': {
+        const labels = this.mapListenerHandler?.territoryLabels;
+        if (!labels) {
+          result.success(null);
+          break;
+        }
+        // 确认上一帧已消费，Flutter 才会发送下一帧，避免图片更新排队。
+        labels.updateImage(normalizedArgs as Record<string, Object>)
+          .then(() => result.success(null))
+          .catch((error: Error) => result.error('territory_image', error.message, null));
         break;
       }
       case 'map#emojiStats':

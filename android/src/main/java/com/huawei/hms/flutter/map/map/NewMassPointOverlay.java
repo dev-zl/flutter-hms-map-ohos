@@ -2,6 +2,8 @@ package com.huawei.hms.flutter.map.map;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -26,6 +28,7 @@ final class NewMassPointOverlay {
     private HuaweiMap map;
     private PointView view;
     private NewMassPointIndex dataset;
+    private TerritoryLabelLayout.Label[] labels = TerritoryLabelLayout.EMPTY;
     // Builds are ordered by the channel's serial background queue; disposal may run on main.
     private volatile NewMassPointIndex latest;
     private final MapUtils mapUtils;
@@ -88,8 +91,21 @@ final class NewMassPointOverlay {
         applyDataset();
     }
 
+    // This map has a single pre-swap hook. Share it so points and labels use
+    // the exact same native camera frame without competing for the hook.
+    void setTerritoryLabels(TerritoryLabelLayout.Label[] labels) {
+        if (disposed) return;
+        this.labels = labels;
+        applyDataset();
+    }
+
+    void invalidateLabels() {
+        if (renderer != null) renderer.requestRender();
+        if (view != null) view.invalidate();
+    }
+
     private void applyDataset() {
-        if (dataset == null) {
+        if (dataset == null && labels.length == 0) {
             removeRenderer();
             removeView();
             return;
@@ -100,7 +116,7 @@ final class NewMassPointOverlay {
         }
         if (renderer != null) {
             removeView();
-            renderer.setIndex(dataset);
+            renderer.setContent(dataset, labels);
         } else {
             if (view == null) {
                 view = new PointView(container.getContext());
@@ -150,6 +166,7 @@ final class NewMassPointOverlay {
         latest = null;
         channel.setMethodCallHandler(null);
         dataset = null;
+        labels = TerritoryLabelLayout.EMPTY;
         removeRenderer();
         removeView();
         map = null;
@@ -159,6 +176,8 @@ final class NewMassPointOverlay {
         final NewMassPointProjection frame = new NewMassPointProjection();
         final NewMassPointBatch batch = new NewMassPointBatch();
         NewMassPointIndex index;
+        final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        final RectF rect = new RectF();
 
         PointView(Context context) {
             super(context);
@@ -166,7 +185,14 @@ final class NewMassPointOverlay {
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            if (map == null || index == null) return;
+            if (map == null) return;
+            for (TerritoryLabelLayout.Label label : labels) {
+                if (label.bitmap == null) continue;
+                float w = label.width * label.scale / 2, h = label.height * label.scale / 2;
+                rect.set(label.x - w, label.y - h, label.x + w, label.y + h);
+                canvas.drawBitmap(label.bitmap, null, rect, paint);
+            }
+            if (index == null) return;
             if (!frame.update(map, getWidth(), getHeight(),
                     getResources().getDisplayMetrics().density)) {
                 // The SDK may be ready before its first valid camera projection.

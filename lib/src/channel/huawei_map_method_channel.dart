@@ -227,9 +227,9 @@ abstract class _HuaweiMapMethodChannel {
 
   static Future<dynamic> _handleMethodCall(MethodCall call, int mapId) async {
     switch (call.method) {
-      case 'territoryLabels#frame':
+      case 'territoryLabels#visible':
         _streamController.add(
-            _TerritoryLabelFrame(mapId, call.arguments as Float64List));
+            _TerritoryLabelVisibility(mapId, call.arguments as Int32List));
         break;
       case _Method.CameraMoveStart:
         _streamController.add(

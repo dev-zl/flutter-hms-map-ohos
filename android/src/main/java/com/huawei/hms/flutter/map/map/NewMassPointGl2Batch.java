@@ -13,6 +13,7 @@ import java.nio.ShortBuffer;
 
 /** GLES 2 has no core VAOs. Use a private context on the same unswapped map surface. */
 final class NewMassPointGl2Batch implements NewMassPointIndex.Sink {
+    private final TerritoryLabelBatch labelBatch = new TerritoryLabelBatch(true);
     private static final int CAPACITY = 1024, STRIDE = 24;
     private final ByteBuffer vertices = ByteBuffer.allocateDirect(CAPACITY * 4 * STRIDE).order(ByteOrder.nativeOrder());
     private final ShortBuffer indices = ByteBuffer.allocateDirect(CAPACITY * 6 * 2).order(ByteOrder.nativeOrder()).asShortBuffer();
@@ -39,7 +40,8 @@ final class NewMassPointGl2Batch implements NewMassPointIndex.Sink {
         return !context.equals(EGL14.EGL_NO_CONTEXT);
     }
 
-    boolean draw(NewMassPointIndex index, NewMassPointProjection frame, int width, int height) {
+    boolean draw(NewMassPointIndex index, NewMassPointProjection frame, int width, int height,
+                 TerritoryLabelLayout.Label[] labels) {
         EGLDisplay display = EGL14.eglGetCurrentDisplay();
         EGLContext host = EGL14.eglGetCurrentContext();
         EGLSurface draw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW);
@@ -52,8 +54,11 @@ final class NewMassPointGl2Batch implements NewMassPointIndex.Sink {
             if (program == 0 && !initialize()) return false;
             GLES20.glViewport(0, 0, width, height);
             GLES20.glUniform2f(uViewport, width, height);
-            index.draw(frame, this);
-            flush();
+            if (!labelBatch.draw(labels, frame, width, height)) return false;
+            if (index != null) {
+                index.draw(frame, this);
+                flush();
+            }
             return true;
         } finally {
             vertices.clear();

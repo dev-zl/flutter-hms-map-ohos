@@ -26,6 +26,7 @@ import com.huawei.hms.flutter.map.constants.Param;
 import com.huawei.hms.flutter.map.logger.HMSLogger;
 import com.huawei.hms.flutter.map.utils.ToJson;
 import com.huawei.hms.maps.HuaweiMap;
+import com.huawei.hms.maps.model.CameraPosition;
 import com.huawei.hms.maps.model.Circle;
 import com.huawei.hms.maps.model.GroundOverlay;
 import com.huawei.hms.maps.model.LatLng;
@@ -216,14 +217,14 @@ public class MapListenerHandler implements MapListener {
     @Override
     public void onCameraMove() {
         onProjectionChanged.run();
-        mapUtils.updateMarkerAppearancePositions();
-        mapUtils.pruneAutoBannerBatch();
-        if (!trackCameraPosition) {
+        CameraPosition camera = mapUtils.getCameraPosition(trackCameraPosition);
+        mapUtils.onMarkerCameraMove(camera);
+        if (camera == null) {
             return;
         }
         logger.startMethodExecutionTimer(Method.CAMERA_ON_MOVE);
         final Map<String, Object> arguments = new HashMap<>();
-        arguments.put(Param.POSITION, ToJson.cameraPosition(huaweiMap.getCameraPosition()));
+        arguments.put(Param.POSITION, ToJson.cameraPosition(camera));
         mChannel.invokeMethod(Method.CAMERA_ON_MOVE, arguments);
         logger.sendPeriodicEvent(Method.CAMERA_ON_MOVE);
     }
@@ -231,7 +232,7 @@ public class MapListenerHandler implements MapListener {
     @Override
     public void onCameraIdle() {
         onProjectionChanged.run();
-        mapUtils.updateMarkerAppearancePositions();
+        mapUtils.refreshMarkerVisibility();
         mapUtils.refreshVisiblePanMarkers();
         mapUtils.scheduleAutoBannerRotation();
         onCameraIdle.run();

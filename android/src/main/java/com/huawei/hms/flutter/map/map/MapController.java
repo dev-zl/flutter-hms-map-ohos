@@ -210,7 +210,7 @@ final class MapController
         activityHashCode = activityPluginBinding.getActivity().hashCode();
         mapUtils = new MapUtils(methodChannel, compactness, application);
         newMassPointOverlay = new NewMassPointOverlay(mapContainer, binaryMessenger, id, mapUtils);
-        territoryLabels = new TerritoryLabelLayout(methodChannel, compactness);
+        territoryLabels = new TerritoryLabelLayout(methodChannel, compactness, newMassPointOverlay);
         mapListenerHandler = new MapListenerHandler(
             id,
             mapUtils,
@@ -384,6 +384,11 @@ final class MapController
         switch (call.method) {
             case "territoryLabels#set":
                 territoryLabels.replace(call.argument("layout"), huaweiMap);
+                result.success(null);
+                break;
+            case "territoryLabels#image":
+                territoryLabels.updateImage(huaweiMap, call.argument("revision"), call.argument("index"),
+                    call.argument("width"), call.argument("height"), call.argument("rgba"));
                 result.success(null);
                 break;
             case "map#emojiStats":
@@ -634,6 +639,7 @@ final class MapController
             mapReadyResult = null;
         }
         mapListenerHandler.init(huaweiMap);
+        territoryLabels.cameraChanged(huaweiMap);
         mapUtils.init(huaweiMap, initMarkers, initPolylines, initPolygons, initCircles, initGroundOverlays,
             initTileOverlays, initHeatMaps, markersClustering, messenger);
         updateMyLocationSettings();
@@ -647,6 +653,7 @@ final class MapController
         disposed = true;
         drawingTouchView.setOnTouchListener(null);
         drawingPoints.clear();
+        territoryLabels.dispose();
         newMassPointOverlay.dispose();
         massPointMarkerOverlay.clear();
         mapUtils.disposeMarkerAppearances();
@@ -744,6 +751,7 @@ final class MapController
         logger.startMethodExecutionTimer("MapController-setPadding");
         huaweiMap.setPadding((int) (left * compactness), (int) (top * compactness), (int) (right * compactness),
             (int) (bottom * compactness));
+        territoryLabels.cameraChanged(huaweiMap);
         newMassPointOverlay.geometryChanged();
         logger.sendSingleEvent("MapController-setPadding");
     }
@@ -927,6 +935,7 @@ final class MapController
         if (huaweiMap != null) {
             logger.startMethodExecutionTimer("MapController-setPointToCenter");
             huaweiMap.setPointToCenter(pointToCenter.x, pointToCenter.y);
+            territoryLabels.cameraChanged(huaweiMap);
             newMassPointOverlay.geometryChanged();
             logger.sendSingleEvent("MapController-setPointToCenter");
         }
@@ -1099,6 +1108,7 @@ final class MapController
             return;
         }
         mapUtils.disposeMarkerAppearances();
+        territoryLabels.dispose();
         newMassPointOverlay.dispose();
         mapView.onDestroy();
     }
@@ -1150,6 +1160,7 @@ final class MapController
         if (disposed) {
             return;
         }
+        territoryLabels.dispose();
         newMassPointOverlay.dispose();
         mapView.onDestroy();
     }

@@ -17,14 +17,25 @@
 part of '../huawei_map_ohos.dart';
 
 class HuaweiMapController {
-  Stream<Float64List> get territoryLabelFrames =>
+  Stream<Int32List> get territoryLabelVisibility =>
       _HuaweiMapMethodChannel._events(mapId)
-          .where((event) => event is _TerritoryLabelFrame)
-          .map((event) => event.value as Float64List);
+          .where((event) => event is _TerritoryLabelVisibility)
+          .map((event) => event.value as Int32List);
 
   Future<void> setTerritoryLabels(Float64List layout) =>
       _HuaweiMapMethodChannel.setChannel(mapId)
           .invokeMethod<void>('territoryLabels#set', {'layout': layout});
+
+  Future<void> setTerritoryLabelImage(int revision, int index, int width,
+          int height, Uint8List rgba) =>
+      _HuaweiMapMethodChannel.setChannel(mapId)
+          .invokeMethod<void>('territoryLabels#image', {
+        'revision': revision,
+        'index': index,
+        'width': width,
+        'height': height,
+        'rgba': rgba,
+      });
 
   /// 获取原生资源组数、可见标记数和换帧或播放统计。
   Future<Map<dynamic, dynamic>?> getEmojiStats() =>

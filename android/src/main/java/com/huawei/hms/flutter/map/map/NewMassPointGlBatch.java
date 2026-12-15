@@ -7,6 +7,7 @@ import java.nio.ByteOrder;
 
 /** One instanced quad per dot in the map's current framebuffer. Owned by the map GL thread. */
 final class NewMassPointGlBatch implements NewMassPointIndex.Sink {
+    private final TerritoryLabelBatch labelBatch = new TerritoryLabelBatch(false);
     private static final int CAPACITY = 1024;
     private static final int STRIDE = 16;
     private static final String VERTEX = "#version 300 es\n"
@@ -68,7 +69,8 @@ final class NewMassPointGlBatch implements NewMassPointIndex.Sink {
         return true;
     }
 
-    boolean draw(NewMassPointIndex index, NewMassPointProjection frame, int width, int height) {
+    boolean draw(NewMassPointIndex index, NewMassPointProjection frame, int width, int height,
+                 TerritoryLabelLayout.Label[] labels) {
         // The host map keeps its own GL state cache. Restore every binding and switch touched here.
         GLES30.glGetIntegerv(GLES30.GL_CURRENT_PROGRAM, state, 0);
         GLES30.glGetIntegerv(GLES30.GL_VERTEX_ARRAY_BINDING, state, 1);
@@ -96,8 +98,11 @@ final class NewMassPointGlBatch implements NewMassPointIndex.Sink {
             GLES30.glUniform2f(viewport, width, height);
             GLES30.glBindVertexArray(vao);
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer);
-            index.draw(frame, this);
-            flush();
+            if (!labelBatch.draw(labels, frame, width, height)) return false;
+            if (index != null) {
+                index.draw(frame, this);
+                flush();
+            }
             return true;
         } finally {
             data.clear();
@@ -132,6 +137,7 @@ final class NewMassPointGlBatch implements NewMassPointIndex.Sink {
     }
 
     void release() {
+        labelBatch.release();
         if (buffer != 0) GLES30.glDeleteBuffers(1, new int[]{buffer}, 0);
         if (vao != 0) GLES30.glDeleteVertexArrays(1, new int[]{vao}, 0);
         if (program != 0) GLES30.glDeleteProgram(program);

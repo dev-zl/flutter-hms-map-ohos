@@ -26,6 +26,7 @@ final class NewMassPointMapRenderer implements Runnable {
     private final NewMassPointProjection frame = new NewMassPointProjection();
     private final int[] dimension = new int[1];
     private volatile NewMassPointIndex index;
+    private volatile TerritoryLabelLayout.Label[] labels = TerritoryLabelLayout.EMPTY;
     private EGLContext context;
     private NewMassPointGlBatch batch;
     private NewMassPointGl2Batch compatibilityBatch;
@@ -58,13 +59,19 @@ final class NewMassPointMapRenderer implements Runnable {
         return null;
     }
 
-    void setIndex(NewMassPointIndex value) {
+    void setContent(NewMassPointIndex value, TerritoryLabelLayout.Label[] labels) {
         index = value;
+        this.labels = labels;
+        requestRender();
+    }
+
+    void requestRender() {
         mapRenderer.requestRender();
     }
 
     void detach() {
         index = null;
+        labels = TerritoryLabelLayout.EMPTY;
         if (mapRenderer.newMassPointFrame == this) mapRenderer.newMassPointFrame = null;
         Runnable cleanup = () -> {
             if (batch != null && EGL14.eglGetCurrentContext().equals(context)) batch.release();
@@ -83,7 +90,8 @@ final class NewMassPointMapRenderer implements Runnable {
 
     @Override public void run() {
         NewMassPointIndex current = index;
-        if (current == null) return;
+        TerritoryLabelLayout.Label[] currentLabels = labels;
+        if (current == null && currentLabels.length == 0) return;
         EGLContext active = EGL14.eglGetCurrentContext();
         if (!active.equals(context)) {
             if (compatibilityBatch != null) compatibilityBatch.release(display);
@@ -104,8 +112,8 @@ final class NewMassPointMapRenderer implements Runnable {
         EGL14.eglQuerySurface(display, target, EGL14.EGL_HEIGHT, dimension, 0);
         int height = dimension[0];
         if (!frame.updateRendered(mapRenderer, width, height, surface.getResources().getDisplayMetrics().density)) return;
-        boolean drawn = batch != null ? batch.draw(current, frame, width, height)
-                : compatibilityBatch.draw(current, frame, width, height);
+        boolean drawn = batch != null ? batch.draw(current, frame, width, height, currentLabels)
+                : compatibilityBatch.draw(current, frame, width, height, currentLabels);
         if (!drawn) {
             usable = false;
             surface.post(() -> unsupported.fallback(this));

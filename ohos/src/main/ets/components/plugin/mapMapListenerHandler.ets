@@ -220,6 +220,7 @@ export class MapListenerHandler {
   }
 
   dispose(): void {
+    this.territoryLabels.dispose();
     if (this.eventManager) {
       for (const b of this.listeners) {
         try { b.off(this.eventManager); } catch (e) { /* ignore */ }

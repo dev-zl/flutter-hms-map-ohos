@@ -53,13 +53,13 @@ class MapUtils {
     void setMarkerPanDirection(int direction) { markersUtils.setPanDirection(direction); }
     void refreshVisiblePanMarkers() { markersUtils.refreshVisiblePanMarkers(); }
     void cancelAutoBannerRotation() { markersUtils.cancelAutoBannerRotation(); }
-    void pruneAutoBannerBatch() { markersUtils.pruneAutoBannerBatch(); }
     void scheduleAutoBannerRotation() { markersUtils.scheduleAutoBannerRotation(); }
     void setNewGroundOffsets(java.util.Map<LatLng, Float> offsets) {
         markersUtils.setNewGroundOffsets(offsets);
     }
     void setMarkerGroundPoints(List<?> points, float offset) { markersUtils.setGroundPoints(points, offset); }
-    void updateMarkerAppearancePositions() { markersUtils.updateAppearancePositions(); }
+    void onMarkerCameraMove(CameraPosition camera) { markersUtils.onCameraMove(camera); }
+    void refreshMarkerVisibility() { markersUtils.refreshMarkerVisibility(); }
     void updateHostActivityState(boolean resumed) { markersUtils.emojiAnimator.setActive(resumed); }
     java.util.Map<String, Object> emojiStats() { return markersUtils.emojiAnimator.stats(); }
     void disposeMarkerAppearances() { markersUtils.disposeAppearances(); }
