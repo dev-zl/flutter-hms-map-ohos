@@ -48,7 +48,7 @@ public final class EmojiAnimator {
     private float density = 1;
     private boolean active = true, disposed, scheduled;
     private LatLngBounds bounds;
-    private long nextBoundsCheck, updates;
+    private long nextBoundsCheck, boundsTime, updates;
     private int visibleCount;
     private double tickMs;
     private String lastError = "";
@@ -56,6 +56,13 @@ public final class EmojiAnimator {
     public void setMap(HuaweiMap map, float density) { this.map = map; this.density = density; }
 
     void invalidateViewport() { nextBoundsCheck = 0; }
+
+    // Reuse a camera callback from the last animation tick, never an old viewport after a pause.
+    void onCameraBounds(LatLngBounds value) {
+        if (entries.isEmpty()) return;
+        bounds = value;
+        boundsTime = SystemClock.uptimeMillis();
+    }
 
     void configure(String id, Marker marker, Map<?, ?> data) {
         if (disposed) return;
@@ -148,8 +155,10 @@ public final class EmojiAnimator {
         long start = SystemClock.uptimeMillis();
         // 每 250 ms 刷新一次可见性，减少高频读取投影和原生 Marker 属性的成本。
         if (start >= nextBoundsCheck) {
-            try { bounds = map.getProjection().getVisibleRegion().latLngBounds; }
-            catch (Exception e) { bounds = null; }
+            if (bounds == null || start - boundsTime > 40) {
+                try { bounds = map.getProjection().getVisibleRegion().latLngBounds; }
+                catch (Exception e) { bounds = null; }
+            }
             for (Entry entry : entries.values()) {
                 try {
                     entry.inViewport = entry.marker.isVisible() && entry.marker.getAlpha() > 0 &&

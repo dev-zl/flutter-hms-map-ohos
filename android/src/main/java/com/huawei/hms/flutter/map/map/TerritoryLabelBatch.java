@@ -11,7 +11,7 @@ import java.util.IdentityHashMap;
 
 import static android.opengl.GLES30.*;
 
-/** Screen-aligned Flutter textures in the map's framebuffer, before its buffer swap. */
+/** Screen-aligned native textures in the map's framebuffer, before its buffer swap. */
 final class TerritoryLabelBatch {
     private static final class Texture {
         int id;
@@ -131,7 +131,7 @@ final class TerritoryLabelBatch {
                     texture.uploaded = image;
                 }
                 float scale = label.scale;
-                glUniform4f(box, 2 * center[0] / width - 1, 1 - 2 * center[1] / height,
+                glUniform4f(box, 2 * center[0] / width - 1, 1 - 2 * (center[1] + label.offsetY * scale) / height,
                         label.width * scale / width, -label.height * scale / height);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }

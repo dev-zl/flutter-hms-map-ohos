@@ -1,12 +1,8 @@
 package com.huawei.hms.flutter.map.marker;
 
 import android.animation.ValueAnimator;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import com.huawei.hms.maps.HuaweiMap;
-import com.huawei.hms.maps.model.BitmapDescriptorFactory;
 import com.huawei.hms.maps.model.LatLng;
 import com.huawei.hms.maps.model.Marker;
 import com.huawei.hms.maps.model.MarkerOptions;
@@ -37,34 +33,26 @@ final class MarkerAppearance {
             && icon instanceof List && "fromBytes".equals(((List<?>) icon).get(0));
     }
 
-    MarkerAppearance(HuaweiMap map, Marker marker, float density, LatLng position, Map<?, ?> data) {
+    MarkerAppearance(HuaweiMap map, Marker marker, float density, LatLng position, Map<?, ?> data, MarkerImages images) {
         this.marker = marker;
         this.density = density;
         Map<?, ?> appearance = (Map<?, ?>) data.get("appearance");
         dotSize = ((Number) appearance.get("anchorDotSize")).floatValue();
         int color = ((Number) appearance.get("anchorDotColor")).intValue();
         dotDiameterPx = Math.max(1, Math.round(dotSize * density));
-        Bitmap bitmap = Bitmap.createBitmap(dotDiameterPx, dotDiameterPx, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setColor(color);
-        canvas.drawCircle(dotDiameterPx / 2f, dotDiameterPx / 2f, dotDiameterPx / 2f, paint);
+        visible = marker.isVisible();
         dot = map.addMarker(new MarkerOptions().position(position)
-            .icon(BitmapDescriptorFactory.fromBitmap(bitmap))
+            .icon(images.dot(dotDiameterPx, color))
             .anchorMarker(.5f, .5f).clickable(false).clusterable(false)
-            .visible(marker.isVisible()).zIndex(marker.getZIndex() - .01f));
+            .visible(visible).alpha(marker.getAlpha()).zIndex(marker.getZIndex() - .01f));
     }
 
-    void configure(Map<?, ?> data, float groundOffset, int requestedDirection) {
+    void configure(Map<?, ?> data, MarkerImages.Avatar avatar, float groundOffset, int requestedDirection) {
         Map<?, ?> appearance = (Map<?, ?>) data.get("appearance");
         List<?> anchor = (List<?>) data.get("anchor");
         List<?> offset = (List<?>) appearance.get("anchorDotOffset");
-        byte[] icon = (byte[]) ((List<?>) data.get("icon")).get(1);
-        android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
-        bounds.inJustDecodeBounds = true;
-        android.graphics.BitmapFactory.decodeByteArray(icon, 0, icon.length, bounds);
-        iconWidth = Math.max(1, bounds.outWidth) / density;
-        iconHeight = Math.max(1, bounds.outHeight) / density;
+        iconWidth = avatar.width / density;
+        iconHeight = avatar.height / density;
         anchorX = ((Number) anchor.get(0)).floatValue();
         anchorY = ((Number) anchor.get(1)).floatValue();
         offsetX = ((Number) offset.get(0)).floatValue();
@@ -80,11 +68,16 @@ final class MarkerAppearance {
         syncVisibility(!Boolean.FALSE.equals(data.get("visible")), requestedDirection, groundOffset);
     }
 
+    void setAlpha(float alpha) {
+        dot.setAlpha(alpha);
+    }
+
     void syncVisibility(boolean visible, int requestedDirection, float groundOffset) {
-        this.visible = visible;
+        if (this.visible != visible) {
+            dot.setVisible(visible);
+            this.visible = visible;
+        }
         if (this.groundOffset != groundOffset) updateGeometry(groundOffset);
-        dot.setVisible(visible);
-        dot.setAlpha(marker.getAlpha());
         if (!visible || animator == null || !animator.isRunning() || targetDirection != requestedDirection) {
             if (animator != null) animator.cancel();
             direction = requestedDirection;

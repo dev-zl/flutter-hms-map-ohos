@@ -69,9 +69,23 @@ final class MarkerZoomIndex {
         int w = (start - 1 + COLUMNS) % COLUMNS;
         int span = Math.min(COLUMNS, (end - start + COLUMNS) % COLUMNS + 3);
         if (bounds.northeast.longitude - bounds.southwest.longitude >= 360.0 - 2.0 / CELLS_PER_DEGREE) span = COLUMNS;
-        boolean sameLevels = Objects.equals(groups.floorKey(value), groups.floorKey(zoom));
+        double previousZoom = zoom;
         zoom = value;
-        if (sameLevels && s == south && n == north && w == west && span == width) return;
+        if (s == south && n == north && w == west && span == width) {
+            // 视野网格未变化时，只遍历本次实际跨过的缩放分组。
+            if (Objects.equals(groups.floorKey(value), groups.floorKey(previousZoom))) return;
+            boolean show = value > previousZoom;
+            double low = Math.min(previousZoom, value), high = Math.max(previousZoom, value);
+            for (Map<Integer, Set<String>> grid : groups.subMap(low, false, high, true).values()) {
+                for (Map.Entry<Integer, Set<String>> cell : grid.entrySet()) {
+                    if (!contains(cell.getKey())) continue;
+                    for (String id : cell.getValue()) {
+                        if (show ? shown.add(id) : shown.remove(id)) listener.changed(id, show);
+                    }
+                }
+            }
+            return;
+        }
         south = s; north = n; west = w; width = span;
 
         candidates.clear();

@@ -30,6 +30,7 @@ android {
 }
 
 dependencies {
+    implementation 'com.airbnb.android:lottie:6.6.7'
     implementation 'com.huawei.hms:maps:6.15.1.322'
     // 本地包把 com.huawei.hms.maps.bae.a() 的缩放固定为不缩放。
     // 本地 aar 不带 pom，下面补上原 maps-basic 6.15.1.322 的传递依赖。

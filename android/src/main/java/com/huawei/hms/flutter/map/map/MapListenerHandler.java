@@ -58,11 +58,15 @@ public class MapListenerHandler implements MapListener {
 
     private final Runnable onCameraIdle;
 
-    private final Runnable onProjectionChanged;
+    interface ProjectionChanged {
+        void update(CameraFrame frame);
+    }
+
+    private final ProjectionChanged onProjectionChanged;
 
     MapListenerHandler(final int id, final MapUtils mapUtils, final MethodChannel mChannel,
         final Application application, final Runnable onCameraMoveStarted, final Runnable onCameraIdle,
-        final Runnable onProjectionChanged) {
+        final ProjectionChanged onProjectionChanged) {
         this.id = id;
         this.mChannel = mChannel;
         this.mapUtils = mapUtils;
@@ -216,9 +220,10 @@ public class MapListenerHandler implements MapListener {
 
     @Override
     public void onCameraMove() {
-        onProjectionChanged.run();
-        CameraPosition camera = mapUtils.getCameraPosition(trackCameraPosition);
-        mapUtils.onMarkerCameraMove(camera);
+        CameraFrame frame = new CameraFrame(huaweiMap, true);
+        onProjectionChanged.update(frame);
+        CameraPosition camera = trackCameraPosition ? frame.position() : null;
+        mapUtils.onMarkerCameraMove(frame);
         if (camera == null) {
             return;
         }
@@ -231,10 +236,9 @@ public class MapListenerHandler implements MapListener {
 
     @Override
     public void onCameraIdle() {
-        onProjectionChanged.run();
-        mapUtils.refreshMarkerVisibility();
-        mapUtils.refreshVisiblePanMarkers();
-        mapUtils.scheduleAutoBannerRotation();
+        CameraFrame frame = new CameraFrame(huaweiMap, false);
+        onProjectionChanged.update(frame);
+        mapUtils.onMarkerCameraIdle(frame);
         onCameraIdle.run();
         logger.startMethodExecutionTimer(Method.CAMERA_ON_IDLE);
         mChannel.invokeMethod(Method.CAMERA_ON_IDLE, Collections.singletonMap(Param.MAP, id));
@@ -243,7 +247,7 @@ public class MapListenerHandler implements MapListener {
 
     @Override
     public void onCameraMoveStarted(final int reason) {
-        mapUtils.cancelAutoBannerRotation();
+        mapUtils.onMarkerCameraMoveStarted();
         onCameraMoveStarted.run();
         logger.startMethodExecutionTimer(Method.CAMERA_ON_MOVE_STARTED);
         final Map<String, Object> arguments = new HashMap<>();

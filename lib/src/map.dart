@@ -17,25 +17,12 @@
 part of '../huawei_map_ohos.dart';
 
 class HuaweiMapController {
-  Stream<Int32List> get territoryLabelVisibility =>
-      _HuaweiMapMethodChannel._events(mapId)
-          .where((event) => event is _TerritoryLabelVisibility)
-          .map((event) => event.value as Int32List);
-
-  Future<void> setTerritoryLabels(Float64List layout) =>
-      _HuaweiMapMethodChannel.setChannel(mapId)
-          .invokeMethod<void>('territoryLabels#set', {'layout': layout});
-
-  Future<void> setTerritoryLabelImage(int revision, int index, int width,
-          int height, Uint8List rgba) =>
-      _HuaweiMapMethodChannel.setChannel(mapId)
-          .invokeMethod<void>('territoryLabels#image', {
-        'revision': revision,
-        'index': index,
-        'width': width,
-        'height': height,
-        'rgba': rgba,
-      });
+  Future<void> setTerritoryLabels(
+          Float64List layout, List<Map<String, String>> labels) =>
+      _HuaweiMapMethodChannel.setChannel(mapId).invokeMethod<void>(
+        'territoryLabels#set',
+        {'layout': layout, 'labels': labels},
+      );
 
   /// 获取原生资源组数、可见标记数和换帧或播放统计。
   Future<Map<dynamic, dynamic>?> getEmojiStats() =>
@@ -256,9 +243,34 @@ class HuaweiMapController {
     if (values.isEmpty) {
       return;
     }
-    await _updateMarkers(MarkerUpdates._command(inserts: values));
-    for (final Marker marker in values) {
+    if (!Platform.isAndroid || values.length == 1) {
+      await _updateMarkers(MarkerUpdates._command(inserts: values));
+      for (final marker in values) {
+        _commandMarkers[marker.markerId] = marker;
+      }
+      return;
+    }
+    // Android can display the first markers before the last slice completes.
+    final previous = {
+      for (final marker in values) marker.markerId: _commandMarkers[marker.markerId],
+    };
+    for (final marker in values) {
       _commandMarkers[marker.markerId] = marker;
+    }
+    try {
+      await _updateMarkers(MarkerUpdates._command(inserts: values));
+    } catch (_) {
+      for (final marker in values) {
+        final id = marker.markerId;
+        if (!identical(_commandMarkers[id], marker)) continue;
+        final old = previous[id];
+        if (old == null) {
+          _commandMarkers.remove(id);
+        } else {
+          _commandMarkers[id] = old;
+        }
+      }
+      rethrow;
     }
   }
 

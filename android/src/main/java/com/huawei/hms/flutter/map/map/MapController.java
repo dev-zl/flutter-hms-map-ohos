@@ -210,7 +210,13 @@ final class MapController
         activityHashCode = activityPluginBinding.getActivity().hashCode();
         mapUtils = new MapUtils(methodChannel, compactness, application);
         newMassPointOverlay = new NewMassPointOverlay(mapContainer, binaryMessenger, id, mapUtils);
-        territoryLabels = new TerritoryLabelLayout(methodChannel, compactness, newMassPointOverlay);
+        territoryLabels = new TerritoryLabelLayout(mapView, compactness, newMassPointOverlay);
+        mapView.addOnLayoutChangeListener((view, left, top, right, bottom, l, t, r, b) -> {
+            if (right - left != r - l || bottom - top != b - t) {
+                territoryLabels.cameraChanged(huaweiMap);
+                mapUtils.invalidateMarkerProjection();
+            }
+        });
         mapListenerHandler = new MapListenerHandler(
             id,
             mapUtils,
@@ -218,9 +224,9 @@ final class MapController
             application,
             () -> massPointMarkerOverlay.setCameraMoving(true),
             () -> massPointMarkerOverlay.setCameraMoving(false),
-            () -> {
+            frame -> {
                 newMassPointOverlay.cameraChanged();
-                territoryLabels.cameraChanged(huaweiMap);
+                territoryLabels.cameraChanged(frame);
             });
         logger = HMSLogger.getInstance(application);
     }
@@ -383,12 +389,7 @@ final class MapController
     public void onMethodCall(@NonNull MethodCall call, @NonNull MethodChannel.Result result) {
         switch (call.method) {
             case "territoryLabels#set":
-                territoryLabels.replace(call.argument("layout"), huaweiMap);
-                result.success(null);
-                break;
-            case "territoryLabels#image":
-                territoryLabels.updateImage(huaweiMap, call.argument("revision"), call.argument("index"),
-                    call.argument("width"), call.argument("height"), call.argument("rgba"));
+                territoryLabels.replace(call.argument("layout"), call.argument("labels"), huaweiMap);
                 result.success(null);
                 break;
             case "map#emojiStats":
@@ -752,6 +753,7 @@ final class MapController
         huaweiMap.setPadding((int) (left * compactness), (int) (top * compactness), (int) (right * compactness),
             (int) (bottom * compactness));
         territoryLabels.cameraChanged(huaweiMap);
+        mapUtils.invalidateMarkerProjection();
         newMassPointOverlay.geometryChanged();
         logger.sendSingleEvent("MapController-setPadding");
     }
@@ -936,6 +938,7 @@ final class MapController
             logger.startMethodExecutionTimer("MapController-setPointToCenter");
             huaweiMap.setPointToCenter(pointToCenter.x, pointToCenter.y);
             territoryLabels.cameraChanged(huaweiMap);
+            mapUtils.invalidateMarkerProjection();
             newMassPointOverlay.geometryChanged();
             logger.sendSingleEvent("MapController-setPointToCenter");
         }
@@ -1074,6 +1077,7 @@ final class MapController
             return;
         }
         mapUtils.updateHostActivityState(true);
+        territoryLabels.setActive(true);
         mapView.onResume();
     }
 
@@ -1083,6 +1087,7 @@ final class MapController
             return;
         }
         mapUtils.updateHostActivityState(false);
+        territoryLabels.setActive(false);
         mapView.onPause();
     }
 
@@ -1135,6 +1140,7 @@ final class MapController
             return;
         }
         mapUtils.updateHostActivityState(true);
+        territoryLabels.setActive(true);
         mapView.onResume();
     }
 
@@ -1144,6 +1150,7 @@ final class MapController
             return;
         }
         mapUtils.updateHostActivityState(false);
+        territoryLabels.setActive(false);
         mapView.onResume();
     }
 

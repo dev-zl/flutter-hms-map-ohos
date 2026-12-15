@@ -30,6 +30,8 @@ class MarkerController implements MarkerMethods {
     private LatLng logicalPosition;
     private MarkerAppearance appearance;
     private MarkerBanner banner;
+    private boolean visible;
+    private float alpha;
     private boolean panEnabled;
     private boolean showAnchorDot;
     private boolean bannerManuallyControlled;
@@ -38,13 +40,14 @@ class MarkerController implements MarkerMethods {
     private final com.huawei.hms.maps.HuaweiMap map;
     private final float density;
 
-    void configureAppearance(java.util.Map<?, ?> data, float groundOffset, int direction) {
+    void configureAppearance(java.util.Map<?, ?> data, MarkerImages images, MarkerImages.Avatar avatar,
+                             float groundOffset, int direction) {
         java.util.Map<?, ?> options = (java.util.Map<?, ?>) data.get("appearance");
         showAnchorDot = options != null && Boolean.TRUE.equals(options.get("showAnchorDot"));
         bannerManuallyControlled = options != null &&
             Boolean.TRUE.equals(options.get("bannerManuallyControlled"));
         bannerExpanded = options != null && Boolean.TRUE.equals(options.get("bannerExpanded"));
-        if (bannerManuallyControlled || !marker.isVisible() || marker.getAlpha() <= 0) {
+        if (bannerManuallyControlled || !visible || alpha <= 0) {
             autoBannerExpanded = false;
         }
         panEnabled = options != null &&
@@ -54,11 +57,11 @@ class MarkerController implements MarkerMethods {
         // 动态表情和普通标记装饰共用图标，动画开启时由表情播放器接管。
         boolean emoji = data.get("emojiAnimation") instanceof java.util.Map &&
             !((java.util.Map<?, ?>) data.get("emojiAnimation")).isEmpty();
-        if (!emoji && MarkerAppearance.enabled(data)) {
+        if (!emoji && avatar != null) {
             if (appearance == null) {
-                appearance = new MarkerAppearance(map, marker, density, logicalPosition, data);
+                appearance = new MarkerAppearance(map, marker, density, logicalPosition, data, images);
             }
-            appearance.configure(data, groundOffset, direction);
+            appearance.configure(data, avatar, groundOffset, direction);
         } else if (appearance != null) {
             appearance.dispose();
             appearance = null;
@@ -79,7 +82,7 @@ class MarkerController implements MarkerMethods {
     }
 
     void applyVisibility(boolean visible, int direction, float groundOffset) {
-        marker.setVisible(visible);
+        setVisible(visible);
         if (!visible) autoBannerExpanded = false;
         if (appearance != null) appearance.syncVisibility(visible, direction, groundOffset);
         if (banner != null) banner.syncVisibility(direction, bannerExpanded || autoBannerExpanded);
@@ -95,12 +98,12 @@ class MarkerController implements MarkerMethods {
 
     boolean needsPanUpdate() {
         // showAnchorDot 控制当前业务标记；其他旧标记的摇摆和展开横幅仍可沿用原配置。
-        return panEnabled && marker.isVisible() && marker.getAlpha() > 0;
+        return panEnabled && visible && alpha > 0;
     }
 
     boolean eligibleForAutoBanner() {
         return showAnchorDot && !bannerManuallyControlled && !bannerExpanded &&
-            banner != null && marker.isVisible() && marker.getAlpha() > 0;
+            banner != null && visible && alpha > 0;
     }
 
     void setAutoBannerExpanded(boolean expanded) {
@@ -129,6 +132,8 @@ class MarkerController implements MarkerMethods {
         this.marker = marker;
         this.map = map;
         this.density = density;
+        visible = marker.isVisible();
+        alpha = marker.getAlpha();
         logicalPosition = marker.getPosition();
         mapMarkerId = marker.getId();
         this.clusterable = clusterable;
@@ -142,7 +147,10 @@ class MarkerController implements MarkerMethods {
 
     @Override
     public void setAlpha(final float alpha) {
+        if (this.alpha == alpha) return;
         marker.setAlpha(alpha);
+        this.alpha = alpha;
+        if (appearance != null) appearance.setAlpha(alpha);
     }
 
     @Override
@@ -202,7 +210,9 @@ class MarkerController implements MarkerMethods {
 
     @Override
     public void setVisible(final boolean visible) {
+        if (this.visible == visible) return;
         marker.setVisible(visible);
+        this.visible = visible;
     }
 
     @Override

@@ -51,15 +51,14 @@ class MapUtils {
     private final MarkersUtils markersUtils;
 
     void setMarkerPanDirection(int direction) { markersUtils.setPanDirection(direction); }
-    void refreshVisiblePanMarkers() { markersUtils.refreshVisiblePanMarkers(); }
-    void cancelAutoBannerRotation() { markersUtils.cancelAutoBannerRotation(); }
-    void scheduleAutoBannerRotation() { markersUtils.scheduleAutoBannerRotation(); }
+    void onMarkerCameraMoveStarted() { markersUtils.onCameraMoveStarted(); }
+    void invalidateMarkerProjection() { markersUtils.invalidateProjection(); }
+    void onMarkerCameraIdle(CameraFrame frame) { markersUtils.onCameraIdle(frame); }
     void setNewGroundOffsets(java.util.Map<LatLng, Float> offsets) {
         markersUtils.setNewGroundOffsets(offsets);
     }
     void setMarkerGroundPoints(List<?> points, float offset) { markersUtils.setGroundPoints(points, offset); }
-    void onMarkerCameraMove(CameraPosition camera) { markersUtils.onCameraMove(camera); }
-    void refreshMarkerVisibility() { markersUtils.refreshMarkerVisibility(); }
+    void onMarkerCameraMove(CameraFrame frame) { markersUtils.onCameraMove(frame); }
     void updateHostActivityState(boolean resumed) { markersUtils.emojiAnimator.setActive(resumed); }
     java.util.Map<String, Object> emojiStats() { return markersUtils.emojiAnimator.stats(); }
     void disposeMarkerAppearances() { markersUtils.disposeAppearances(); }
@@ -202,11 +201,7 @@ class MapUtils {
     private void onMethodCallComponents(final MethodCall call, final MethodChannel.Result result) {
         switch (call.method) {
             case Method.MARKERS_UPDATE: {
-                markersUtils.setMarkerVisibility(call.argument("markerVisibility"));
-                markersUtils.insertMulti(call.argument(Param.MARKERS_TO_INSERT), messenger);
-                markersUtils.updateMulti(call.argument(Param.MARKERS_TO_UPDATE));
-                markersUtils.deleteMulti(call.argument(Param.MARKERS_TO_DELETE));
-                result.success(true);
+                markersUtils.submit(call, messenger, result);
                 break;
             }
             case Method.POLYGONS_UPDATE: {

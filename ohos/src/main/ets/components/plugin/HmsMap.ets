@@ -28,7 +28,7 @@ import { MethodChannel } from '@ohos/flutter_ohos';
 import PlatformView, { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/PlatformView';
 import { Method } from './constants/Method';
 import { Param } from './constants/Param';
-import { TerritoryLabelSurface } from './territoryLabelLayout';
+import { TerritoryLabelLayer, TerritoryLabelSurface } from './territoryLabelLayout';
 import { ToJson } from './utils/ToJson';
 
 const TAG: string = '[HmsMap]';
@@ -308,12 +308,11 @@ struct HmsMapHost {
           getHmsMapFromParams(this.params).handleTouch(event, this.getUIContext());
         })
       // 单独的透明绘制层不参与手势命中，地图和绘制触点仍由 MapComponent 处理。
-      Stack() {}
+      TerritoryLabelLayer({ surface: getHmsMapFromParams(this.params).territorySurface })
         .width('100%')
         .height('100%')
         .zIndex(100)
         .hitTestBehavior(HitTestMode.None)
-        .drawModifier(getHmsMapFromParams(this.params).territorySurface)
     }
     .width('100%')
     .height('100%')

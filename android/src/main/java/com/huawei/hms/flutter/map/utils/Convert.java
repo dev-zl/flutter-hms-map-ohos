@@ -414,6 +414,11 @@ public class Convert {
 
     public static String processMarkerOptions(final Object o, final MarkerMethods call,
         final BinaryMessenger messenger) {
+        return processMarkerOptions(o, call, messenger, null);
+    }
+
+    public static String processMarkerOptions(final Object o, final MarkerMethods call,
+        final BinaryMessenger messenger, final BitmapDescriptor preparedIcon) {
         final Map<?, ?> data = Convert.toMap(o);
         final Object infoWindow = data.get(Param.INFO_WINDOW);
         if (infoWindow != null) {
@@ -453,7 +458,7 @@ public class Convert {
 
         final Object icon = data.get(Param.ICON);
         if (icon != null) {
-            call.setIcon(Convert.toBitmapDescriptor(icon));
+            call.setIcon(preparedIcon != null ? preparedIcon : Convert.toBitmapDescriptor(icon));
         }
 
         final Object position = data.get(Param.POSITION);

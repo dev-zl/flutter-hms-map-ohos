@@ -53,7 +53,14 @@ final class MarkerBanner {
     private BannerBitmap leftMovingArtwork;
     private BannerBitmap rightArtwork;
     private BannerBitmap rightMovingArtwork;
+    private BannerBitmap appliedLeft, appliedRight;
     private float revealProgress;
+    private TextPaint titlePaint, subtitlePaint;
+    private String[] titleLines, subtitleLines;
+    private float layoutWidth = -1;
+    private Paint background;
+    private Path textClip;
+    private final RectF capsule = new RectF();
     private String title = "";
     private String subtitle = "";
     private int color;
@@ -129,10 +136,22 @@ final class MarkerBanner {
         if (disposed) return;
         boolean changed = expanded != shouldExpand;
         expanded = shouldExpand;
-        if ((!expanded && leftBanner == null) || !marker.isVisible()) {
+        if (!expanded && leftBanner == null) {
+            direction = requestedDirection;
+            revealProgress = 0;
+            return;
+        }
+        if (!marker.isVisible()) {
             direction = requestedDirection;
             revealProgress = expanded ? 1 : 0;
-            releaseBanners();
+            // 只保留明确要求保持展开的横幅。轮播横幅在缩放隐藏时仍立即释放。
+            if (expanded && leftBanner != null) {
+                stopAnimations();
+                leftBanner.setVisible(false);
+                rightBanner.setVisible(false);
+            } else {
+                releaseBanners();
+            }
             return;
         }
         if (changed || direction != requestedDirection) stopAnimations();
@@ -201,11 +220,13 @@ final class MarkerBanner {
             switchProgress = (float) value.getAnimatedValue();
             // 只移动正在显示的那一侧。跨过中点时先定位再切换，避免露出旧位置。
             boolean next = switchProgress >= .5f;
-            updateMovingAnchor(next);
             if (next != showingIncoming) {
                 showingIncoming = next;
+                applyMovingArtwork();
                 outgoing.setVisible(!next);
                 incoming.setVisible(next);
+            } else {
+                updateMovingAnchor(next);
             }
         });
         animator.addListener(new AnimatorListenerAdapter() {
@@ -230,7 +251,7 @@ final class MarkerBanner {
         releaseBanners();
     }
 
-    // 自动轮播时只有当前批次需要地图标记和位图，收起或缩放隐藏后立即释放。
+    // 轮播结束、手动收起或删除标记时释放位图。
     private void releaseBanners() {
         if (leftBanner == null) return;
         stopAnimations();
@@ -243,6 +264,11 @@ final class MarkerBanner {
     private void clearArtwork() {
         leftArtwork = rightArtwork = null;
         leftMovingArtwork = rightMovingArtwork = null;
+        appliedLeft = appliedRight = null;
+        layoutWidth = -1;
+        titleLines = subtitleLines = null;
+        background = titlePaint = subtitlePaint = null;
+        textClip = null;
     }
 
     private void createMarkers() {
@@ -265,8 +291,9 @@ final class MarkerBanner {
         if (rightMovingArtwork == null) rightMovingArtwork = drawBanner(true, 1, false);
         switchDistancePx = (leftMovingArtwork.capsuleWidthPx + rightMovingArtwork.capsuleWidthPx) / 2
             - iconWidth * density;
-        applyArtwork(leftBanner, leftMovingArtwork);
-        applyArtwork(rightBanner, rightMovingArtwork);
+        // 换向开始时只提交正在显示的一侧，另一侧在第一次进入时再提交。
+        int side = showingIncoming ? direction : -direction;
+        applyArtwork(banner(side), side > 0 ? rightMovingArtwork : leftMovingArtwork);
     }
 
     private void restoreArtwork(Marker target, int value) {
@@ -276,7 +303,11 @@ final class MarkerBanner {
     }
 
     private void applyArtwork(Marker target, BannerBitmap artwork) {
-        target.setIcon(artwork.icon);
+        if ((target == leftBanner ? appliedLeft : appliedRight) != artwork) {
+            target.setIcon(artwork.icon);
+            if (target == leftBanner) appliedLeft = artwork;
+            else appliedRight = artwork;
+        }
         updateAnchor(target, artwork);
     }
 
@@ -290,8 +321,13 @@ final class MarkerBanner {
         float iconHeightPx = iconHeight * density;
         float textGap = TEXT_GAP * density;
         float horizontalPadding = HORIZONTAL_PADDING * density;
-        TextPaint titlePaint = textPaint(11 * density, true);
-        TextPaint subtitlePaint = textPaint(13 * density, false);
+        if (background == null) {
+            background = new Paint(Paint.ANTI_ALIAS_FLAG);
+            background.setColor(color);
+            titlePaint = textPaint(11 * density, true);
+            subtitlePaint = textPaint(13 * density, false);
+            textClip = new Path();
+        }
         float availableTextWidth = MAX_BITMAP_WIDTH_PX
             - markerMargin - iconWidthPx - textGap - horizontalPadding;
         float textWidth = Math.min(Math.max(0, availableTextWidth),
@@ -306,11 +342,6 @@ final class MarkerBanner {
         int bitmapWidth = capsuleWidthPx + leftPaddingPx + (toRight ? 0 : revealOverhangPx);
         float startX = leftPaddingPx;
         int bitmapHeight = Math.max(1, Math.round(capsuleHeight));
-        Bitmap bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bitmap);
-
-        Paint background = new Paint(Paint.ANTI_ALIAS_FLAG);
-        background.setColor(color);
         float markerX = toRight
             ? startX + markerMargin
             : startX + capsuleWidthPx - markerMargin - iconWidthPx;
@@ -321,8 +352,16 @@ final class MarkerBanner {
         float left = toRight ? capLeft : capLeft + (startX - capLeft) * progress;
         float right = toRight
             ? capRight + (startX + capsuleWidthPx - capRight) * progress : capRight;
-        RectF capsule = new RectF(left, 0, right, capsuleHeight);
-        canvas.save();
+        capsule.set(left, 0, right, capsuleHeight);
+        // 展开中只上传本帧有内容的列。用整像素平移画布并同步补偿锚点。
+        int origin = 0, end = bitmapWidth;
+        if (clipAtMarkerCenter && progress < 1) {
+            origin = Math.max(0, (int) Math.floor(toRight ? centerX : left));
+            end = Math.min(bitmapWidth, (int) Math.ceil(toRight ? right : centerX));
+        }
+        Bitmap bitmap = Bitmap.createBitmap(Math.max(1, end - origin), bitmapHeight, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.translate(-origin, 0);
         // 静止和展开时，头像负责外侧圆边。横幅仅绘制朝文字的一侧，避免两道圆边。
         if (clipAtMarkerCenter) {
             canvas.clipRect(toRight ? centerX : 0, 0, toRight ? bitmapWidth : centerX, capsuleHeight);
@@ -336,37 +375,41 @@ final class MarkerBanner {
         float lineWidth = toRight
             ? Math.min(textWidth, startX + capsuleWidthPx - textX - markerMargin)
             : textWidth;
-        boolean singleText = title.isEmpty() != subtitle.isEmpty();
-        String[] titleLines = title.isEmpty() ? new String[0]
-            : singleText ? wrapText(title, titlePaint, lineWidth)
-                : new String[] {ellipsize(title, titlePaint, lineWidth)};
-        String[] subtitleLines = subtitle.isEmpty() ? new String[0]
-            : singleText ? wrapText(subtitle, subtitlePaint, lineWidth)
-                : new String[] {ellipsize(subtitle, subtitlePaint, lineWidth)};
+        if (layoutWidth != lineWidth) {
+            layoutWidth = lineWidth;
+            boolean singleText = title.isEmpty() != subtitle.isEmpty();
+            titleLines = title.isEmpty() ? new String[0]
+                : singleText ? wrapText(title, titlePaint, lineWidth)
+                    : new String[] {ellipsize(title, titlePaint, lineWidth)};
+            subtitleLines = subtitle.isEmpty() ? new String[0]
+                : singleText ? wrapText(subtitle, subtitlePaint, lineWidth)
+                    : new String[] {ellipsize(subtitle, subtitlePaint, lineWidth)};
+        }
         float titleHeight = titleLines.length * 14 * density;
         float subtitleHeight = subtitleLines.length * 16 * density;
         float textHeight = titleHeight + subtitleHeight
             + (titleLines.length + subtitleLines.length > 1 ? 2 * density : 0);
         textHeight = Math.max(textHeight, 20 * density);
         int textAlpha = Math.round(255 * Math.max(0, Math.min(1, (progress - .3f) / .5f)));
-        titlePaint.setAlpha(textAlpha);
-        subtitlePaint.setAlpha(textAlpha);
-        Path textClip = new Path();
-        textClip.addRoundRect(capsule, capsuleHeight / 2, capsuleHeight / 2, Path.Direction.CW);
-        canvas.clipPath(textClip);
-        float textTop = (capsuleHeight - textHeight) / 2;
-        for (String line : titleLines) {
-            canvas.drawText(line, textX, textTop - titlePaint.ascent(), titlePaint);
-            textTop += 14 * density + (titleLines.length + subtitleLines.length > 1 ? 2 * density : 0);
+        if (textAlpha > 0) {
+            titlePaint.setAlpha(textAlpha);
+            subtitlePaint.setAlpha(textAlpha);
+            textClip.rewind();
+            textClip.addRoundRect(capsule, capsuleHeight / 2, capsuleHeight / 2, Path.Direction.CW);
+            canvas.clipPath(textClip);
+            float textTop = (capsuleHeight - textHeight) / 2;
+            for (String line : titleLines) {
+                canvas.drawText(line, textX, textTop - titlePaint.ascent(), titlePaint);
+                textTop += 14 * density + (titleLines.length + subtitleLines.length > 1 ? 2 * density : 0);
+            }
+            for (String line : subtitleLines) {
+                canvas.drawText(line, textX, textTop - subtitlePaint.ascent(), subtitlePaint);
+                textTop += 16 * density + (subtitleLines.length > 1 ? 2 * density : 0);
+            }
         }
-        for (String line : subtitleLines) {
-            canvas.drawText(line, textX, textTop - subtitlePaint.ascent(), subtitlePaint);
-            textTop += 16 * density + (subtitleLines.length > 1 ? 2 * density : 0);
-        }
-        canvas.restore();
 
         return new BannerBitmap(bitmap,
-            (markerX + anchorX * iconWidthPx) / bitmapWidth,
+            (markerX + anchorX * iconWidthPx - origin) / bitmap.getWidth(),
             .5f,
             capsuleWidthPx);
     }
@@ -403,7 +446,7 @@ final class MarkerBanner {
     }
 
     void updateAnchors() {
-        if (disposed || leftBanner == null) return;
+        if (disposed || leftBanner == null || !marker.isVisible()) return;
         if (switching) {
             updateMovingAnchor(showingIncoming);
         } else if (revealAnimator == null) {
@@ -434,8 +477,9 @@ final class MarkerBanner {
     private void animateReveal(float targetProgress, long duration) {
         Marker target = banner(direction);
         otherBanner(direction).setVisible(false);
-        applyArtwork(target, drawBanner(direction > 0, revealProgress));
-        target.setVisible(true);
+        // 进度 0 被头像完全覆盖，收起时沿用当前画面。反向打断也不重复上传首帧。
+        if (revealProgress == 1) restoreArtwork(target, direction);
+        target.setVisible(revealProgress > 0);
         ValueAnimator animator = ValueAnimator.ofFloat(revealProgress, targetProgress);
         revealAnimator = animator;
         animator.setDuration(duration);
@@ -443,15 +487,17 @@ final class MarkerBanner {
         animator.addUpdateListener(value -> {
             float next = (float) value.getAnimatedValue();
             if (next == revealProgress || next == targetProgress) return;
+            boolean firstFrame = revealProgress == 0;
             revealProgress = next;
             applyArtwork(target, drawBanner(direction > 0, revealProgress));
+            if (firstFrame) target.setVisible(true);
         });
         animator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (disposed || revealAnimator != animation) return;
                 revealAnimator = null;
                 revealProgress = targetProgress;
-                if (expanded && marker.isVisible()) restoreArtwork(target, direction);
+                if (expanded && marker.isVisible()) showSettledBanner();
                 else releaseBanners();
             }
         });

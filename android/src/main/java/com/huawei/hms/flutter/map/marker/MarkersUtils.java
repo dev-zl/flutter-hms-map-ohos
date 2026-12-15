@@ -19,6 +19,7 @@ package com.huawei.hms.flutter.map.marker;
 import android.app.Application;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Choreographer;
 
 import com.huawei.hms.flutter.map.constants.Method;
 import com.huawei.hms.flutter.map.constants.Param;
@@ -26,15 +27,17 @@ import com.huawei.hms.flutter.map.logger.HMSLogger;
 import com.huawei.hms.flutter.map.utils.Convert;
 import com.huawei.hms.flutter.map.utils.ToJson;
 import com.huawei.hms.maps.HuaweiMap;
-import com.huawei.hms.maps.model.CameraPosition;
+import com.huawei.hms.flutter.map.map.CameraFrame;
 import com.huawei.hms.maps.model.LatLng;
 import com.huawei.hms.maps.model.LatLngBounds;
 import com.huawei.hms.maps.model.Marker;
 import com.huawei.hms.maps.model.MarkerOptions;
 
 import io.flutter.plugin.common.BinaryMessenger;
+import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -44,9 +47,12 @@ import java.util.Map;
 public class MarkersUtils {
     private HuaweiMap huaweiMap;
     public final EmojiAnimator emojiAnimator = new EmojiAnimator();
+    private final MarkerImages images = new MarkerImages();
+    private final CameraFrame.Viewport viewport = new CameraFrame.Viewport();
     private final MarkerZoomIndex zoomIndex = new MarkerZoomIndex();
     private final float density;
     private int panDirection = -1;
+    private boolean cameraMoving;
     private Map<LatLng, Float> newGroundOffsets = Collections.emptyMap();
     private final Map<LatLng, Float> groundOffsets = new HashMap<>();
     // 仅索引需要偏移且业务可见的标记；方向变化时按视野查询，不扫 idsOnMap。
@@ -84,6 +90,64 @@ public class MarkersUtils {
         emojiAnimator.setMap(huaweiMap, density);
     }
 
+    // 批量新增跨帧执行，后到的修改、删除不能越过尚未创建的标记。
+    private static final long INSERT_BUDGET_NS = 5_000_000L;
+    private final ArrayDeque<MarkerCommand> commands = new ArrayDeque<>();
+    private final Choreographer.FrameCallback nextSlice = time -> drainCommands();
+    private boolean disposed;
+
+    private static final class MarkerCommand {
+        final MethodCall call;
+        final MethodChannel.Result result;
+        final List<HashMap<String, Object>> inserts;
+        int index;
+
+        MarkerCommand(MethodCall call, MethodChannel.Result result) {
+            this.call = call;
+            this.result = result;
+            inserts = call.argument(Param.MARKERS_TO_INSERT);
+        }
+    }
+
+    public void submit(MethodCall call, BinaryMessenger messenger, MethodChannel.Result result) {
+        if (disposed) {
+            result.error("map_disposed", "Map was disposed", null);
+            return;
+        }
+        this.messenger = messenger;
+        commands.addLast(new MarkerCommand(call, result));
+        if (commands.size() == 1) drainCommands();
+    }
+
+    private void drainCommands() {
+        long deadline = System.nanoTime() + INSERT_BUDGET_NS;
+        while (!commands.isEmpty()) {
+            MarkerCommand command = commands.getFirst();
+            try {
+                if (command.index == 0) setMarkerVisibility(command.call.argument("markerVisibility"));
+                while (command.inserts != null && command.index < command.inserts.size()) {
+                    insert(command.inserts.get(command.index++), messenger);
+                    if (command.index < command.inserts.size() && System.nanoTime() >= deadline) {
+                        Choreographer.getInstance().postFrameCallback(nextSlice);
+                        return;
+                    }
+                }
+                updateMulti(command.call.argument(Param.MARKERS_TO_UPDATE));
+                deleteMulti(command.call.argument(Param.MARKERS_TO_DELETE));
+            } catch (RuntimeException error) {
+                commands.removeFirst();
+                command.result.error("marker_update_failed", error.toString(), null);
+                continue;
+            }
+            commands.removeFirst();
+            command.result.success(true);
+            if (!commands.isEmpty() && System.nanoTime() >= deadline) {
+                Choreographer.getInstance().postFrameCallback(nextSlice);
+                return;
+            }
+        }
+    }
+
     public void insertMulti(final List<HashMap<String, Object>> markerList, final BinaryMessenger messenger) {
         this.messenger = messenger;
         if (markerList == null) {
@@ -104,12 +168,14 @@ public class MarkersUtils {
         }
 
         final MarkerBuilder markerBuilder = new MarkerBuilder();
-        final String id = Convert.processMarkerOptions(marker, markerBuilder, messenger);
+        MarkerImages.Avatar avatar = images.avatar(marker);
+        final String id = Convert.processMarkerOptions(marker, markerBuilder, messenger,
+            avatar == null ? null : avatar.icon);
         final MarkerOptions options = markerBuilder.build();
 
         Double minimum = minZoom(marker);
         boolean visible = !Boolean.FALSE.equals(marker.get("visible"));
-        if (visible && minimum != null && zoomIndex.isEmpty()) refreshZoom(huaweiMap.getCameraPosition().zoom);
+        if (visible && minimum != null && zoomIndex.isEmpty()) refreshZoom();
         boolean eligible = zoomIndex.eligible(minimum, options.getPosition());
         if (!eligible) options.visible(false);
         logger.startMethodExecutionTimer("addMarker");
@@ -121,7 +187,7 @@ public class MarkersUtils {
         controller.minShowMapZoom = minimum;
         Map<String, Object> display = withVisibility(marker, visible && eligible);
         if (markerBuilder.getAnimationSet() != null) controller.setAnimationSet(markerBuilder.getAnimationSet());
-        controller.configureAppearance(display,
+        controller.configureAppearance(display, images, avatar,
             groundOffsetAt(controller.position()), panDirection);
 
         MarkerController previous = idsOnMap.remove(id);
@@ -153,12 +219,14 @@ public class MarkersUtils {
             LatLng position = marker.containsKey(Param.POSITION)
                     ? Convert.toLatLng(marker.get(Param.POSITION)) : markerController.position();
             if (visible && minimum != null) {
-                if (zoomIndex.isEmpty()) refreshZoom(huaweiMap.getCameraPosition().zoom);
+                if (zoomIndex.isEmpty()) refreshZoom();
                 zoomIndex.insert(markerId, minimum, position);
             }
             Map<String, Object> display = withVisibility(marker, visible && zoomIndex.eligible(minimum, position));
-            Convert.processMarkerOptions(display, markerController, messenger);
-            markerController.configureAppearance(display,
+            MarkerImages.Avatar avatar = images.avatar(display);
+            Convert.processMarkerOptions(display, markerController, messenger,
+                avatar == null ? null : avatar.icon);
+            markerController.configureAppearance(display, images, avatar,
                 groundOffsetAt(markerController.position()), panDirection);
             emojiAnimator.configure(markerId, markerController.nativeMarker(), display);
             reindexPanMarker(markerId, markerController);
@@ -179,8 +247,13 @@ public class MarkersUtils {
         return Double.isNaN(level) || Double.isInfinite(level) ? null : level;
     }
 
-    private void refreshZoom(float zoom) {
-        zoomIndex.move(zoom, huaweiMap.getProjection().getVisibleRegion().latLngBounds, this::applyZoom);
+    public void invalidateProjection() {
+        viewport.reset();
+    }
+
+    private void refreshZoom() {
+        CameraFrame frame = new CameraFrame(huaweiMap, cameraMoving);
+        zoomIndex.move(frame.position().zoom, viewport.bounds(frame), this::applyZoom);
     }
 
     private void applyZoom(String id, boolean eligible) {
@@ -208,7 +281,7 @@ public class MarkersUtils {
             if (controller == null) continue;
             if (controller.minShowMapZoom != null) {
                 if (entry.getValue()) {
-                    if (zoomIndex.isEmpty()) refreshZoom(huaweiMap.getCameraPosition().zoom);
+                    if (zoomIndex.isEmpty()) refreshZoom();
                     zoomIndex.insert(entry.getKey(), controller.minShowMapZoom, controller.position());
                 } else {
                     zoomIndex.remove(entry.getKey(), controller.minShowMapZoom, controller.position());
@@ -391,18 +464,12 @@ public class MarkersUtils {
     public void setPanDirection(int direction) {
         if (direction == panDirection || huaweiMap == null) return;
         panDirection = direction;
-        refreshVisiblePanMarkers(true);
+        if (!panCells.isEmpty()) {
+            refreshVisiblePanMarkers(true, huaweiMap.getProjection().getVisibleRegion().latLngBounds);
+        }
     }
 
-    public void refreshVisiblePanMarkers() {
-        // 相机停止后同步刚进入视野的标记，不补播动画。
-        refreshVisiblePanMarkers(false);
-    }
-
-    private void refreshVisiblePanMarkers(boolean animated) {
-        if (huaweiMap == null || panCells.isEmpty()) return;
-        LatLngBounds bounds =
-            huaweiMap.getProjection().getVisibleRegion().latLngBounds;
+    private void refreshVisiblePanMarkers(boolean animated, LatLngBounds bounds) {
         for (String id : visiblePanMarkerIds(bounds)) {
             MarkerController controller = idsOnMap.get(id);
             if (controller != null) controller.pan(panDirection, animated);
@@ -475,14 +542,23 @@ public class MarkersUtils {
     }
 
     /** 地图移动时只清空待播放队列；视野内已展开的横幅继续计时。 */
-    public void cancelAutoBannerRotation() {
+    public void onCameraMoveStarted() {
+        cameraMoving = true;
+        cancelAutoBannerRotation();
+    }
+
+    private void cancelAutoBannerRotation() {
+        resetAutoBannerQueue();
+        if (huaweiMap != null && !autoBannerBatch.isEmpty()) {
+            pruneAutoBannerBatch(huaweiMap.getProjection().getVisibleRegion().latLngBounds);
+        }
+    }
+
+    private void resetAutoBannerQueue() {
         bannerHandler.removeCallbacks(startAutoBanners);
         bannerHandler.removeCallbacks(nextAutoBannerBatch);
         autoBannerQueue.clear();
         autoBannerCursor = 0;
-        if (huaweiMap != null && !autoBannerBatch.isEmpty()) {
-            pruneAutoBannerBatch(huaweiMap.getProjection().getVisibleRegion().latLngBounds);
-        }
     }
 
     /** 每帧只检查当前展开的最多 3 个标记；业务隐藏或离开视野才提前收起。 */
@@ -497,8 +573,18 @@ public class MarkersUtils {
         if (autoBannerBatch.isEmpty()) bannerHandler.removeCallbacks(closeAutoBannerBatch);
     }
 
-    public void scheduleAutoBannerRotation() {
-        cancelAutoBannerRotation();
+    // 同一次停止回调只读取一次投影，刚进入视野的标记不补播动画。
+    public void onCameraIdle(CameraFrame frame) {
+        cameraMoving = false;
+        resetAutoBannerQueue();
+        if (huaweiMap == null) return;
+        if (!zoomIndex.isEmpty() || !panCells.isEmpty() || !autoBannerBatch.isEmpty()) {
+            LatLngBounds bounds = viewport.bounds(frame);
+            emojiAnimator.onCameraBounds(bounds);
+            if (!zoomIndex.isEmpty()) zoomIndex.move(frame.position().zoom, bounds, this::applyZoom);
+            if (!panCells.isEmpty()) refreshVisiblePanMarkers(false, bounds);
+            if (!autoBannerBatch.isEmpty()) pruneAutoBannerBatch(bounds);
+        }
         bannerHandler.postDelayed(startAutoBanners, 500);
     }
 
@@ -568,22 +654,24 @@ public class MarkersUtils {
         }
     }
 
-    public void refreshMarkerVisibility() {
-        if (huaweiMap != null && !zoomIndex.isEmpty()) refreshZoom(huaweiMap.getCameraPosition().zoom);
-    }
-
-    public void onCameraMove(CameraPosition camera) {
+    public void onCameraMove(CameraFrame frame) {
         if (huaweiMap == null || (zoomIndex.isEmpty() && autoBannerBatch.isEmpty())) return;
-        // 同一次相机回调共用可视范围和已读取的相机状态，不跨帧缓存。
-        LatLngBounds bounds = huaweiMap.getProjection().getVisibleRegion().latLngBounds;
+        LatLngBounds bounds = viewport.bounds(frame);
+        emojiAnimator.onCameraBounds(bounds);
         if (!zoomIndex.isEmpty()) {
-            float zoom = camera == null ? huaweiMap.getCameraPosition().zoom : camera.zoom;
+            float zoom = frame.position().zoom;
             zoomIndex.move(zoom, bounds, this::applyZoom);
         }
         if (!autoBannerBatch.isEmpty()) pruneAutoBannerBatch(bounds);
     }
 
     public void disposeAppearances() {
+        disposed = true;
+        if (!commands.isEmpty()) Choreographer.getInstance().removeFrameCallback(nextSlice);
+        while (!commands.isEmpty()) {
+            commands.removeFirst().result.error("map_disposed", "Map was disposed", null);
+        }
+        images.clear();
         emojiAnimator.dispose();
         cancelAutoBannerRotation();
         bannerHandler.removeCallbacks(closeAutoBannerBatch);

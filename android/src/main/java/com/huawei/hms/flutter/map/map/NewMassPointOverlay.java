@@ -189,7 +189,8 @@ final class NewMassPointOverlay {
             for (TerritoryLabelLayout.Label label : labels) {
                 if (label.bitmap == null) continue;
                 float w = label.width * label.scale / 2, h = label.height * label.scale / 2;
-                rect.set(label.x - w, label.y - h, label.x + w, label.y + h);
+                float y = label.y + label.offsetY * label.scale;
+                rect.set(label.x - w, y - h, label.x + w, y + h);
                 canvas.drawBitmap(label.bitmap, null, rect, paint);
             }
             if (index == null) return;

@@ -50,7 +50,7 @@ export class MapListenerHandler {
   private listeners: Array<EventBinding> = [];
 
   constructor(mapId: number, mapUtils: MapUtils, channel: MethodChannel, host: HmsMap) {
-    this.territoryLabels = new TerritoryLabelLayout(host, channel);
+    this.territoryLabels = new TerritoryLabelLayout(host);
     this.mapId = mapId;
     this.mapUtils = mapUtils;
     this.channel = channel;

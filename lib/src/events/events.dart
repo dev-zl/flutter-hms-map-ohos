@@ -117,10 +117,6 @@ class CameraMoveStartedEvent extends MapEvent<int> {
   ) : super(mapId, reason);
 }
 
-class _TerritoryLabelVisibility extends MapEvent<Int32List> {
-  const _TerritoryLabelVisibility(int mapId, Int32List data) : super(mapId, data);
-}
-
 class CameraMoveEvent extends MapEvent<CameraPosition> {
   const CameraMoveEvent(
     int mapId,

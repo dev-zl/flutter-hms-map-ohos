@@ -22,9 +22,11 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.huawei.agconnect.config.AGConnectServicesConfig;
+import com.huawei.hms.flutter.map.constants.Method;
 import com.huawei.hms.support.hianalytics.HiAnalyticsUtils;
 import com.huawei.hms.utils.HMSBIInitializer;
 
@@ -83,6 +85,9 @@ public final class HMSLogger {
     private final Map<Integer, String> networkTypeMap = createNetworkTypeMap();
 
     private boolean isEnabled = false;
+
+    private String cameraNetworkType;
+    private long cameraNetworkExpiry;
 
     /**
      * Private constructor of this class.
@@ -338,7 +343,18 @@ public final class HMSLogger {
         periodicEventMap.put("failCnt", failCount);
 
         periodicEventMap.put("lastCallTime", currentTime);
-        periodicEventMap.put("networkType", getNetworkType());
+        // Preserve each event and its timing. Only the network metadata needs a binder
+        // query, and a continuous gesture can report over a hundred events per second.
+        if (Method.CAMERA_ON_MOVE.equals(methodName)) {
+            long now = SystemClock.elapsedRealtime();
+            if (now >= cameraNetworkExpiry) {
+                cameraNetworkType = getNetworkType();
+                cameraNetworkExpiry = now + 500;
+            }
+            periodicEventMap.put("networkType", cameraNetworkType);
+        } else {
+            periodicEventMap.put("networkType", getNetworkType());
+        }
 
         putIfAbsent(firstReceiveTimeMap, methodName, currentTime);
         lastReceiveTimeMap.put(methodName, currentTime);
