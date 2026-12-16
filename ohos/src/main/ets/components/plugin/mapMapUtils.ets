@@ -611,15 +611,43 @@ export class MapUtils implements MethodCallHandler {
   hasMarkerZoomWork(): boolean { return !this.markerZoom.isEmpty(); }
 
   onMarkerZoom(zoom: number): void {
+    // 仅在越过显隐阈值时查询一次视野。预留边缘空间，避免裁掉半露出的头像。
+    let bounds: mapCommon.LatLngBounds | undefined = undefined;
+    let queried = false;
     this.markerZoom.move(zoom, (id: string, eligible: boolean) => {
       const ctrl = this.markerControllers.get(id);
-      if (ctrl) this.applyZoomEffects(id, ctrl, eligible, !this.engineZoom(ctrl.minShowMapZoom));
+      if (!ctrl) return;
+      if (eligible && !queried) {
+        queried = true;
+        bounds = this.popBounds();
+      }
+      this.applyZoomEffects(id, ctrl, eligible, !this.engineZoom(ctrl.minShowMapZoom), bounds);
     });
   }
 
-  private applyZoomEffects(id: string, ctrl: MarkerController, visible: boolean, writeMarker: boolean): void {
+  private popBounds(): mapCommon.LatLngBounds | undefined {
+    try {
+      const region = this.mapController?.getProjection().getVisibleRegion().bounds;
+      if (!region) return undefined;
+      const sw = region.southwest, ne = region.northeast;
+      const dx = (ne.longitude - sw.longitude) * 0.25;
+      const dy = (ne.latitude - sw.latitude) * 0.15;
+      if (dx <= 0 || dy <= 0 || sw.longitude - dx < -180 || ne.longitude + dx > 180) return undefined;
+      return {
+        southwest: { latitude: Math.max(-90, sw.latitude - dy), longitude: sw.longitude - dx },
+        northeast: { latitude: Math.min(90, ne.latitude + dy), longitude: ne.longitude + dx }
+      };
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  private applyZoomEffects(id: string, ctrl: MarkerController, visible: boolean, writeMarker: boolean,
+    bounds?: mapCommon.LatLngBounds): void {
+    const position = ctrl.getPosition();
+    const animatePop = !visible || !bounds || map.LatLngBoundsUtils.contains(bounds, position);
     ctrl.applyVisibility(visible, this.markerPanDirection,
-      this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0, writeMarker);
+      this.markerGroundOffsets.get(this.groundKey(position)) ?? 0, writeMarker, animatePop);
     this.emojiAnimator.setVisible(id, visible && ctrl.nativeMarker().getAlpha() > 0);
     this.reindexPanMarker(id, ctrl);
   }
