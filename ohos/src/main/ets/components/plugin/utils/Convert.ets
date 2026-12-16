@@ -238,11 +238,12 @@ export class Convert {
         hilog.warn(0x0000, TAG, 'fromBytesToPixelMap: unsupported byte data type');
         return undefined;
       }
-      hilog.info(0x0000, TAG, `fromBytesToPixelMap: decoding length=${buffer.byteLength}`);
       const imageSource = image.createImageSource(buffer);
-      const pixelMap = await imageSource.createPixelMap();
-      hilog.info(0x0000, TAG, 'fromBytesToPixelMap: decoded PixelMap');
-      return pixelMap;
+      try {
+        return await imageSource.createPixelMap();
+      } finally {
+        imageSource.release().catch(() => {});
+      }
     } catch (e) {
       hilog.error(0x0000, TAG, `fromBytesToPixelMap failed: ${e}`);
       return undefined;

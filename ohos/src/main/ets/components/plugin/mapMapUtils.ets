@@ -1,4 +1,5 @@
 import { MarkerAppearance } from './markerAppearance';
+import { MarkerImageCache } from './markerImages';
 import { MarkerZoomIndex } from './markerZoomIndex';
 /*
  * Copyright 2020-2024. Huawei Technologies Co., Ltd. All rights reserved.
@@ -91,6 +92,7 @@ export class MapUtils implements MethodCallHandler {
   readonly emojiAnimator: EmojiAnimator = new EmojiAnimator();
   private methodChannel: MethodChannel | null = null;
 
+  private markerImages: MarkerImageCache = new MarkerImageCache();
   private markerControllers: Map<string, MarkerController> = new Map();
   private markerZoom = new MarkerZoomIndex();
   private markerWrites: Promise<void> = Promise.resolve();
@@ -155,11 +157,11 @@ export class MapUtils implements MethodCallHandler {
     bucket?.delete(id);
     if (bucket?.size === 0) this.panCells.delete(key);
   }
-  private reindexPanMarker(id: string, controller: MarkerController): void {
+  private reindexPanMarker(id: string, controller: MarkerController, position?: mapCommon.LatLng): void {
     // 显隐、增删或坐标更新都通过这里同步索引；隐藏标记不会被查询到。
     this.removePanMarker(id);
     if (!controller.needsPanUpdate()) return;
-    const key = this.panCellKey(controller.getPosition());
+    const key = this.panCellKey(position ?? controller.getPosition());
     let bucket = this.panCells.get(key);
     if (!bucket) { bucket = new Map(); this.panCells.set(key, bucket); }
     bucket.set(id, controller);
@@ -546,9 +548,9 @@ export class MapUtils implements MethodCallHandler {
         this.syncFirstMarkerZoom();
       }
       const visible = this.eligible(level) && requested;
-      item[Param.VISIBLE] = this.engineZoom(level) ? requested : visible;
-      ctrl.update(item);
       item[Param.VISIBLE] = visible;
+      // 引擎负责 minZoom 时，SDK 只接收业务显隐，装饰仍按实际缩放级别启停。
+      ctrl.update(item, this.engineZoom(level) ? requested : visible);
       this.emojiAnimator.configure(dartId, ctrl.nativeMarker(), item);
       ctrl.setGroundOffset(this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0);
       this.registerZoom(dartId, ctrl, requested, visible);
@@ -646,10 +648,11 @@ export class MapUtils implements MethodCallHandler {
     bounds?: mapCommon.LatLngBounds): void {
     const position = ctrl.getPosition();
     const animatePop = !visible || !bounds || map.LatLngBoundsUtils.contains(bounds, position);
-    ctrl.applyVisibility(visible, this.markerPanDirection,
+    const opaque = visible && ctrl.nativeMarker().getAlpha() > 0;
+    ctrl.applyVisibility(visible, opaque, this.markerPanDirection,
       this.markerGroundOffsets.get(this.groundKey(position)) ?? 0, writeMarker, animatePop);
-    this.emojiAnimator.setVisible(id, visible && ctrl.nativeMarker().getAlpha() > 0);
-    this.reindexPanMarker(id, ctrl);
+    this.emojiAnimator.setVisible(id, opaque);
+    this.reindexPanMarker(id, ctrl, position);
   }
 
   private unindexZoom(id: string, ctrl: MarkerController): void {
@@ -913,6 +916,7 @@ export class MapUtils implements MethodCallHandler {
   private async addMarker(data: Record<string, Object>): Promise<void> {
     const controller = this.mapController;
     if (!controller) return;
+    let prepared: MarkerAppearance | undefined;
     try {
       const dartId = (data[Param.MARKER_ID] as string) ?? '';
       const opts = Convert.toMarkerOptions(data);
@@ -923,7 +927,12 @@ export class MapUtils implements MethodCallHandler {
       }
       const iconData = data[Param.ICON];
       if (iconData !== undefined && iconData !== null) {
-        if (Convert.isFromBytesIcon(iconData)) {
+        if (MarkerAppearance.enabled(data) &&
+            typeof (data['emojiAnimation'] as Record<string, Object> | undefined)?.['directory'] !== 'string') {
+          prepared = new MarkerAppearance(this.markerImages);
+          await prepared.prepare(data, opts,
+            this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection);
+        } else if (Convert.isFromBytesIcon(iconData)) {
           const pixelMap = await Convert.fromBytesToPixelMap(iconData);
           if (pixelMap) {
             opts.icon = pixelMap;
@@ -949,7 +958,7 @@ export class MapUtils implements MethodCallHandler {
       const marker = await controller.addMarker(opts);
       if (controller !== this.mapController) { marker.remove(); return; }
       const id = dartId.length > 0 ? dartId : (marker.getId() ?? `m_${Date.now()}`);
-      const markerController = new MarkerController(marker, this.context, this.assetResolver);
+      const markerController = new MarkerController(marker, this.context, this.assetResolver, this.markerImages);
       const previous = this.markerControllers.get(id);
       if (previous) {
         this.unindexZoom(id, previous);
@@ -967,14 +976,15 @@ export class MapUtils implements MethodCallHandler {
       this.markerControllers.set(id, markerController);
       this.emojiAnimator.configure(id, marker, data);
       markerController.configureAppearance(data,
-        this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection);
+        this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection, prepared);
+      prepared = undefined;
       this.registerZoom(id, markerController, requestedVisible, visible);
       const nativeId = marker.getId() ?? '';
       if (nativeId) this.nativeToDartId.set(nativeId, id);
 
       // Apply animation immediately after creation (Dart sends Param.ANIMATION inline).
       const animRaw = data[Param.ANIMATION];
-      if (animRaw !== undefined && animRaw !== null) {
+      if (animRaw !== undefined && animRaw !== null && animRaw !== '[]') {
         // Reuse update() path so the JSON-string decode happens in one place.
         const animOnly: Record<string, Object> = {};
         animOnly[Param.ANIMATION] = animRaw;
@@ -990,6 +1000,9 @@ export class MapUtils implements MethodCallHandler {
     } catch (e) {
       hilog.error(0x0000, TAG, `addMarker error: ${e}`);
       throw e as Error;
+    } finally {
+      // 地图销毁或 addMarker 失败时，预合成的位图尚未交给 MarkerController。
+      prepared?.dispose();
     }
   }
 

@@ -48,17 +48,23 @@ export class HmsMap extends PlatformView {
   private activeTouchId: number | null = null;
   private uiContext: UIContext | null = null;
   private panListener: ((direction: number) => void) | null = null;
+  private panTouchId: number | null = null;
   private panStartX: number = 0;
   private panLastX: number = 0;
   private panLastTime: number = 0;
   setMarkerPanListener(listener: (direction: number) => void): void { this.panListener = listener; }
 
   private observeMarkerPan(event: TouchEvent): void {
-    if (event.touches.length !== 1) return;
+    // 双指缩放结束时剩下的手指不能沿用按下时的速度，否则整屏头像会误触发换向。
+    if (event.touches.length !== 1 || event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      this.panTouchId = null;
+      return;
+    }
     const x = event.touches[0].x, time = Date.now();
     if (event.type === TouchType.Down) {
+      this.panTouchId = event.touches[0].id;
       this.panStartX = this.panLastX = x; this.panLastTime = time;
-    } else if (event.type === TouchType.Move) {
+    } else if (event.type === TouchType.Move && this.panTouchId === event.touches[0].id) {
       const translation = (x - this.panStartX) / 36;
       const velocity = (x - this.panLastX) * 1000 / Math.max(1, time - this.panLastTime) / 220;
       const factor = Math.abs(translation) > Math.abs(velocity) ? translation : velocity;

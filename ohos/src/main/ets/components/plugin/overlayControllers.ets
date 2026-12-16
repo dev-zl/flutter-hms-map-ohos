@@ -21,6 +21,7 @@ import { image } from '@kit.ImageKit';
 
 import { Param } from './constants/Param';
 import { MarkerAppearance } from './markerAppearance';
+import { MarkerImageCache } from './markerImages';
 import { Convert } from './utils/Convert';
 import { AnimationConvert } from './animationAnimationConvert';
 
@@ -63,6 +64,7 @@ export class MarkerController {
   nativeMarker(): map.Marker { return this.marker; }
   private emojiEnabled: boolean = false;
   private marker: map.Marker;
+  private markerImages: MarkerImageCache;
   private appearance: MarkerAppearance | null = null;
   private groundOffset: number = 0;
   private direction: number = -1;
@@ -75,7 +77,8 @@ export class MarkerController {
   private deleted: boolean = false;
   private iconRevision: number = 0;
 
-  configureAppearance(data: Record<string, Object>, groundOffset: number, direction: number): void {
+  configureAppearance(data: Record<string, Object>, groundOffset: number, direction: number,
+    prepared?: MarkerAppearance): void {
     this.groundOffset = groundOffset; this.direction = direction;
     const emoji = data['emojiAnimation'] as Record<string, Object> | undefined;
     this.emojiEnabled = typeof emoji?.['directory'] === 'string';
@@ -92,8 +95,11 @@ export class MarkerController {
     this.panVisible = data[Param.VISIBLE] !== false &&
       (typeof data[Param.ALPHA] !== 'number' || (data[Param.ALPHA] as number) > 0);
     // 动态表情由 MapKit 帧动画接管，避免普通标记装饰覆盖正在播放的图标。
-    if (!this.emojiEnabled && MarkerAppearance.enabled(data)) {
-      if (!this.appearance) this.appearance = new MarkerAppearance(this.marker);
+    if (prepared) {
+      this.appearance = prepared;
+      prepared.attach(this.marker, data[Param.VISIBLE] !== false, direction, groundOffset);
+    } else if (!this.emojiEnabled && MarkerAppearance.enabled(data)) {
+      if (!this.appearance) this.appearance = new MarkerAppearance(this.markerImages, this.marker);
       this.appearance.configure(data, groundOffset, direction).catch((error: Error) => {
         hilog.warn(0, TAG, `marker appearance failed: ${error.message}`);
       });
@@ -103,10 +109,10 @@ export class MarkerController {
   }
   pan(direction: number, animated: boolean = true): void { this.direction = direction; this.appearance?.pan(direction, animated); }
   needsPanUpdate(): boolean { return this.panEnabled && this.panVisible; }
-  applyVisibility(visible: boolean, direction: number, groundOffset: number, writeMarker: boolean,
+  applyVisibility(visible: boolean, opaque: boolean, direction: number, groundOffset: number, writeMarker: boolean,
     animatePop: boolean = true): void {
     if (writeMarker) this.marker.setVisible(visible);
-    this.panVisible = visible && this.marker.getAlpha() > 0;
+    this.panVisible = opaque;
     this.direction = direction;
     this.groundOffset = groundOffset;
     this.appearance?.setVisibility(visible, direction, groundOffset, animatePop);
@@ -124,9 +130,11 @@ export class MarkerController {
   constructor(
     marker: map.Marker,
     ctx: common.UIAbilityContext | null,
-    assetPathResolver: ((name: string, pkg?: string) => string) | null
+    assetPathResolver: ((name: string, pkg?: string) => string) | null,
+    markerImages: MarkerImageCache
   ) {
     this.marker = marker;
+    this.markerImages = markerImages;
     this.ctx = ctx;
     this.assetPathResolver = assetPathResolver;
   }
@@ -136,7 +144,7 @@ export class MarkerController {
     try { this.marker.remove(); } catch (e) { hilog.warn(0x0000, TAG, `marker.remove failed: ${e}`); }
   }
 
-  update(data: Record<string, Object>): void {
+  update(data: Record<string, Object>, nativeVisible?: boolean): void {
     if (data[Param.ALPHA] !== undefined) this.marker.setAlpha(data[Param.ALPHA] as number);
     if (data[Param.ANCHOR] !== undefined && !MarkerAppearance.enabled(data)) {
       const a = data[Param.ANCHOR] as Array<number>;
@@ -174,13 +182,13 @@ export class MarkerController {
         }
       }
     }
-    if (data[Param.VISIBLE] !== undefined) this.marker.setVisible(data[Param.VISIBLE] as boolean);
+    if (data[Param.VISIBLE] !== undefined) this.marker.setVisible(nativeVisible ?? (data[Param.VISIBLE] as boolean));
     if (data[Param.Z_INDEX] !== undefined) this.marker.setZIndex(data[Param.Z_INDEX] as number);
     if (data['appearance'] !== undefined) {
       if (MarkerAppearance.enabled(data)) this.iconRevision++;
       this.configureAppearance(data, this.groundOffset, this.direction);
     }
-    if (data[Param.ANIMATION] !== undefined) {
+    if (data[Param.ANIMATION] !== undefined && data[Param.ANIMATION] !== '[]') {
       // Dart sends a JSON STRING here (see lib/src/utils/to_json.dart animationSetToJson).
       const anim = AnimationConvert.decodeAnimationString(data[Param.ANIMATION]);
       if (anim) {

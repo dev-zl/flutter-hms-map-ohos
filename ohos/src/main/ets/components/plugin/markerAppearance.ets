@@ -1,30 +1,17 @@
-import { map } from '@kit.MapKit';
+import { map, mapCommon } from '@kit.MapKit';
 import { LengthMetricsUnit } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { drawing } from '@kit.ArkGraphics2D';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Convert } from './utils/Convert';
+import { AVATAR_BORDER, MarkerFrame, MarkerImage, MarkerImageCache } from './markerImages';
 
-// 与 MapAvatarImages.paint 的圆形头像边框一致，单位为 vp。
-const AVATAR_BORDER = 3;
-
-interface ContentBounds {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-  roundAvatar: boolean;
-}
-
-/** Native texture compositor. Marker, dot and capsule use one 450ms timeline. */
+/** 缩放由 MapKit 播放，只有方向、横幅或图标内容改变才重新合成。 */
 export class MarkerAppearance {
-  private marker: map.Marker;
+  private marker: map.Marker | null = null;
   private options: Record<string, Object> = {};
-  private icon: image.PixelMap | null = null;
-  private bytes: Uint8Array | null = null;
-  private width: number = 0;
-  private height: number = 0;
-  private contentBounds: ContentBounds = { left: 0, top: 0, right: 0, bottom: 0, roundAvatar: false };
+  private images: MarkerImageCache;
+  private source: MarkerImage | null = null;
   private anchorX: number = 0.5;
   private anchorY: number = 1;
   private groundOffset: number = 0;
@@ -32,22 +19,29 @@ export class MarkerAppearance {
   private targetDirection: number = -1;
   private autoBannerExpanded: boolean = false;
   private expansion: number = 0;
-  private scale: number = 1;
+  private popAnimation: map.ScaleAnimation | null = null;
+  private popPending: boolean = false;
+  private popBound: boolean = false;
+  private popDuration: number = 0;
+  private customAnimation: boolean = false;
   private visible: boolean = false;
   private requestedVisible: boolean = false;
-  private initialized: boolean = false;
   private disposed: boolean = false;
   private timer: number = -1;
   private revision: number = 0;
   private rendering: boolean = false;
   private dirty: boolean = false;
-  private lastFrame: image.PixelMap | null = null;
+  private lastFrame: MarkerFrame | null = null;
+  private styleKey: string = '';
   private settledFrame: string = '';
   private bannerText: image.PixelMap | null = null;
   private animatePop: boolean = true;
   private density: number = vp2px(1);
 
-  constructor(marker: map.Marker) { this.marker = marker; }
+  constructor(images: MarkerImageCache, marker: map.Marker | null = null) {
+    this.images = images;
+    this.marker = marker;
+  }
 
   static enabled(data: Record<string, Object>): boolean {
     const options = data['appearance'] as Record<string, Object> | undefined;
@@ -57,119 +51,147 @@ export class MarkerAppearance {
         || typeof options['bannerSubtitle'] === 'string');
   }
 
+  // 创建时直接交给 MapKit 完整终态，首次越过缩放阈值也不需要临时合成。
+  async prepare(data: Record<string, Object>, opts: mapCommon.MarkerOptions,
+    groundOffset: number, direction: number): Promise<void> {
+    try {
+      await this.configure(data, groundOffset, direction);
+      if (!this.source) return;
+      this.direction = direction;
+      this.expansion = this.expansionTarget();
+      const key = this.frameKey();
+      const cached = this.source.initialFrames.get(key);
+      const frame = cached ? cached.retain() : this.compose(this.source);
+      if (!cached) frame.share(this.source.initialFrames, key);
+      this.lastFrame = frame;
+      this.settledFrame = key;
+      opts.icon = frame.pixels;
+      opts.anchorU = frame.anchorU;
+      opts.anchorV = frame.anchorV;
+    } catch (error) {
+      if (this.source?.pixels) opts.icon = this.source.pixels;
+      hilog.warn(0, '[MarkerAppearance]', `prepare failed: ${error}`);
+    }
+  }
+
+  attach(marker: map.Marker, visible: boolean, direction: number, groundOffset: number): void {
+    this.marker = marker;
+    this.setVisibility(visible, direction, groundOffset);
+  }
+
   async configure(data: Record<string, Object>, groundOffset: number, direction: number): Promise<void> {
     const revision = ++this.revision;
     this.animatePop = true;
-    this.clearBannerText();
-    this.options = data['appearance'] as Record<string, Object>;
     this.requestedVisible = data['visible'] !== false;
-    if (this.options['bannerManuallyControlled'] === true || data['visible'] === false) {
-      this.autoBannerExpanded = false;
-    }
     this.groundOffset = groundOffset;
     this.targetDirection = direction;
-    const anchor = data['anchor'] as Array<number>;
-    this.anchorX = anchor[0]; this.anchorY = anchor[1];
     const raw = (data['icon'] as Array<Object>)[1];
     const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer);
-    if (!this.sameBytes(bytes)) {
-      const icon = await Convert.fromBytesToPixelMap(data['icon']);
-      if (!icon) return;
-      const info = await icon.getImageInfo();
-      const contentBounds = await this.readContentBounds(icon, info);
-      if (this.disposed || revision !== this.revision) { await icon.release(); return; }
-      const old = this.icon;
-      this.icon = icon; this.bytes = bytes;
-      this.width = info.size.width / this.density; this.height = info.size.height / this.density;
-      this.contentBounds = contentBounds;
-      if (old) await old.release();
+    const previousTitle = this.string('bannerTitle'), previousSubtitle = this.string('bannerSubtitle');
+    const options = data['appearance'] as Record<string, Object>;
+    const animation = data['animation'];
+    this.customAnimation = typeof animation === 'string' && animation.length > 0 && animation !== '[]';
+    if (this.customAnimation || options['popOnAppear'] !== true) this.stopPop();
+    if (!this.source?.sameBytes(bytes)) {
+      const source = await this.images.acquire(data['icon'], bytes, this.density);
+      if (this.disposed || revision !== this.revision) { this.images.release(source); return; }
+      if (this.source) this.images.release(this.source);
+      this.source = source;
+      this.settledFrame = '';
+      this.clearBannerText();
     }
-    if (this.disposed || revision !== this.revision) return;
-    this.applyVisibility();
+    this.options = options;
+    if (this.string('bannerTitle') !== previousTitle || this.string('bannerSubtitle') !== previousSubtitle) {
+      this.clearBannerText();
+    }
+    if (this.flag('bannerManuallyControlled') || !this.requestedVisible) this.autoBannerExpanded = false;
+    const anchor = data['anchor'] as Array<number>;
+    this.anchorX = anchor[0]; this.anchorY = anchor[1];
+    // 位置、显隐、动画时长和手动控制开关不影响图像，重复更新这些属性不使终态失效。
+    this.styleKey = JSON.stringify([this.anchorX, this.anchorY, options['showAnchorDot'], options['anchorDotSize'],
+      options['anchorDotColor'], options['anchorDotOffset'], options['swayOnPan'], options['maxSwayDegrees']]);
+    if (this.marker) this.applyVisibility();
   }
 
   setVisibility(visible: boolean, direction: number, groundOffset: number, animatePop: boolean = true): void {
-    // 展开的横幅可能从屏幕外延伸到可见区域，保留原来的弹出动画。
     this.animatePop = animatePop || this.expansionTarget() > 0;
-    // 首张图片可能还在解码，完成时同样应用最后一次显隐请求。
+    // 屏幕外的头像保留原方向，进入视野时由 refreshVisiblePanMarkers 同步。
+    const target = visible && this.animatePop ? direction : this.targetDirection;
+    if (this.visible === visible && this.requestedVisible === visible &&
+        this.targetDirection === target && this.groundOffset === groundOffset) return;
+    this.targetDirection = target;
     this.requestedVisible = visible;
-    this.targetDirection = direction;
     this.groundOffset = groundOffset;
     if (!visible) this.autoBannerExpanded = false;
-    if (this.initialized) this.applyVisibility();
+    if (this.source) this.applyVisibility();
   }
 
   private applyVisibility(): void {
     const wasVisible = this.visible;
     this.visible = this.requestedVisible;
-    const first = !this.initialized;
-    this.initialized = true;
-    const targetExpansion = this.expansionTarget();
-    if (first) { this.direction = this.targetDirection; this.expansion = targetExpansion; }
-    const pop = this.animatePop && this.visible && !wasVisible && this.flag('popOnAppear');
-    if (pop) this.scale = 0.16;
-    this.animate(this.targetDirection, targetExpansion, this.visible && this.animatePop && (!first || pop), pop);
+    if (!this.visible) {
+      this.stopPop();
+      if (!this.expansionTarget()) this.clearBannerText();
+    }
+    if (this.visible && !wasVisible) {
+      this.popPending = this.animatePop && this.flag('popOnAppear') && !this.customAnimation;
+    }
+    // 重新出现时直接对齐最新的方向和展开状态，避免补播隐藏期间的过渡。
+    this.animate(this.targetDirection, this.expansionTarget(), this.visible && wasVisible);
   }
 
-  setGroundOffset(value: number): void { this.groundOffset = value; this.requestRender(); }
+  private startPop(): void {
+    if (!this.popPending || !this.marker || !this.visible || this.disposed) return;
+    this.popPending = false;
+    const duration = this.number('popDurationMs', 280);
+    if (duration <= 0) return;
+    try {
+      // 动画对象由单个 Marker 复用，不与表情或调用方的自定义动画共用。
+      if (!this.popAnimation) this.popAnimation = new map.ScaleAnimation(0.16, 1, 0.16, 1);
+      if (this.popDuration !== duration) {
+        this.popAnimation.setDuration(duration);
+        this.popDuration = duration;
+      }
+      this.marker.setAnimation(this.popAnimation);
+      this.popBound = true;
+      this.marker.startAnimation();
+    } catch (error) {
+      this.stopPop();
+      hilog.warn(0, '[MarkerAppearance]', `pop failed: ${error}`);
+    }
+  }
+
+  private stopPop(): void {
+    this.popPending = false;
+    if (!this.popBound) return;
+    this.popBound = false;
+    try { this.marker?.clearAnimation(); } catch (_) { /* Marker 已被移除 */ }
+  }
+
+  setGroundOffset(value: number): void {
+    if (value === this.groundOffset) return;
+    this.groundOffset = value;
+    this.requestRender();
+  }
   pan(direction: number, animated: boolean = true): void {
     if (direction === this.targetDirection) return;
     this.targetDirection = direction;
-    this.animate(direction, this.expansionTarget(), this.visible && animated, false);
+    this.animate(direction, this.expansionTarget(), this.visible && animated);
   }
   setAutoBannerExpanded(expanded: boolean): void {
-    if (this.options['bannerManuallyControlled'] === true || this.autoBannerExpanded === expanded) return;
+    if (this.flag('bannerManuallyControlled') || this.autoBannerExpanded === expanded) return;
     this.autoBannerExpanded = expanded;
-    this.animate(this.targetDirection, this.expansionTarget(), this.visible, false);
+    this.animate(this.targetDirection, this.expansionTarget(), this.visible);
   }
   dispose(): void {
     this.disposed = true; this.revision++;
+    this.stopPop();
     if (this.timer >= 0) clearInterval(this.timer);
     this.timer = -1;
     this.clearBannerText();
-    this.icon?.release().catch(() => {}); this.icon = null;
-    this.lastFrame?.release().catch(() => {}); this.lastFrame = null;
-    this.bytes = null;
-  }
-  private sameBytes(bytes: Uint8Array): boolean {
-    if (!this.bytes || this.bytes.length !== bytes.length) return false;
-    for (let i = 0; i < bytes.length; i++) { if (this.bytes[i] !== bytes[i]) return false; }
-    return true;
-  }
-  private async readContentBounds(pixelMap: image.PixelMap, info: image.ImageInfo): Promise<ContentBounds> {
-    const width = info.size.width, height = info.size.height;
-    if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888 &&
-      info.pixelFormat !== image.PixelMapFormat.BGRA_8888 &&
-      info.pixelFormat !== image.PixelMapFormat.ARGB_8888) {
-      return { left: 0, top: 0, right: width, bottom: height, roundAvatar: false };
-    }
-    const buffer = new ArrayBuffer(pixelMap.getPixelBytesNumber());
-    await pixelMap.readPixelsToBuffer(buffer);
-    const pixels = new Uint8Array(buffer);
-    const stride = pixelMap.getBytesNumberPerRow();
-    const alphaOffset = info.pixelFormat === image.PixelMapFormat.ARGB_8888 ? 0 : 3;
-    let left = width, top = height, right = -1, bottom = -1;
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        if (pixels[y * stride + x * 4 + alphaOffset] <= 8) continue;
-        left = Math.min(left, x); top = Math.min(top, y);
-        right = Math.max(right, x); bottom = Math.max(bottom, y);
-      }
-    }
-    if (right < left || bottom < top) {
-      return { left: 0, top: 0, right: width, bottom: height, roundAvatar: false };
-    }
-    // 首页有方形图标和带透明留白的素材，仅合并铺满方形位图的圆头像。
-    const inset = Math.floor(AVATAR_BORDER * this.density / 2);
-    const mid = Math.floor(width / 2);
-    const alpha = (x: number, y: number): number => pixels[y * stride + x * 4 + alphaOffset];
-    const roundAvatar = width === height && width > 2 * AVATAR_BORDER * this.density &&
-      left === 0 && top === 0 && right === width - 1 && bottom === height - 1 &&
-      alpha(inset, inset) <= 8 && alpha(right - inset, inset) <= 8 &&
-      alpha(inset, bottom - inset) <= 8 && alpha(right - inset, bottom - inset) <= 8 &&
-      alpha(mid, inset) > 8 && alpha(mid, bottom - inset) > 8 &&
-      alpha(inset, mid) > 8 && alpha(right - inset, mid) > 8;
-    return { left: left, top: top, right: right + 1, bottom: bottom + 1, roundAvatar: roundAvatar };
+    if (this.source) this.images.release(this.source);
+    this.source = null;
+    this.lastFrame?.release(); this.lastFrame = null;
   }
   private flag(key: string): boolean { return this.options[key] === true; }
   private number(key: string, fallback: number): number { return typeof this.options[key] === 'number' ? this.options[key] as number : fallback; }
@@ -187,35 +209,56 @@ export class MarkerAppearance {
     brush.setAntiAlias(true);
     return brush;
   }
-  private animate(toDirection: number, toExpansion: number, animated: boolean, pop: boolean): void {
+  private animate(toDirection: number, toExpansion: number, animated: boolean): void {
     if (this.timer >= 0) clearInterval(this.timer);
     this.timer = -1;
-    if (!animated || (this.direction === toDirection && this.expansion === toExpansion && this.scale === 1)) {
-      this.direction = toDirection; this.expansion = toExpansion; this.scale = 1; this.requestRender(); return;
+    if (!animated || (this.direction === toDirection && this.expansion === toExpansion)) {
+      this.direction = toDirection;
+      this.expansion = toExpansion;
+      this.requestRender();
+      return;
     }
-    const fromDirection = this.direction, fromExpansion = this.expansion, fromScale = this.scale;
-    const start = Date.now(), duration = pop ? this.number('popDurationMs', 280) : 450;
+    // 换向和横幅收放沿用原来的逐帧绘制，不叠加出现时的缩放动画。
+    this.stopPop();
+    const fromDirection = this.direction, fromExpansion = this.expansion;
+    const start = Date.now();
     this.timer = setInterval(() => {
-      const progress = Math.min(1, (Date.now() - start) / Math.max(1, duration));
+      const progress = Math.min(1, (Date.now() - start) / 450);
       const t = 0.5 - 0.5 * Math.cos(Math.PI * progress);
       this.direction = fromDirection + (toDirection - fromDirection) * t;
       this.expansion = fromExpansion + (toExpansion - fromExpansion) * t;
-      this.scale = fromScale + (1 - fromScale) * t;
+      if (progress === 1) {
+        clearInterval(this.timer); this.timer = -1;
+        this.direction = toDirection; this.expansion = toExpansion;
+      }
       this.requestRender();
-      if (progress === 1) { clearInterval(this.timer); this.timer = -1; }
     }, 32);
   }
+
+  private frameKey(): string {
+    const banner = this.expansion > 0
+      ? JSON.stringify([this.string('bannerTitle'), this.string('bannerSubtitle'), this.options['bannerColor']]) : '';
+    return `${this.styleKey}:${this.direction}:${this.expansion}:${this.groundOffset}:${banner}`;
+  }
+
   private requestRender(): void {
-    if (!this.visible || this.disposed || !this.icon) return;
+    if (!this.visible || this.disposed || !this.source || !this.marker) return;
     if (this.rendering) { this.dirty = true; return; }
+    const key = this.timer < 0 ? this.frameKey() : '';
+    if (key && key === this.settledFrame && this.lastFrame) {
+      this.startPop();
+      return;
+    }
     this.rendering = true;
-    this.render().catch((error: Error) => {
+    this.render(this.marker, this.source, key).catch((error: Error) => {
       if (!this.disposed) hilog.warn(0, '[MarkerAppearance]', `render failed: ${error.message}`);
     }).finally(() => {
       this.rendering = false;
       if (this.dirty) { this.dirty = false; this.requestRender(); }
+      else this.startPop();
     });
   }
+
   private fit(context: OffscreenCanvasRenderingContext2D, value: string, width: number): string {
     if (context.measureText(value).width <= width) return value;
     let result = value;
@@ -257,10 +300,10 @@ export class MarkerAppearance {
   }
 
   // 只在文案首次展开时排版，缩放、换向和显隐动画复用同一张透明文字图。
-  private textImage(textW: number): image.PixelMap {
+  private textImage(textW: number, h: number): image.PixelMap {
     if (this.bannerText) return this.bannerText;
     const title = this.string('bannerTitle').toUpperCase(), subtitle = this.string('bannerSubtitle');
-    const width = Math.ceil(textW * this.density), height = Math.ceil(this.height * this.density);
+    const width = Math.ceil(textW * this.density), height = Math.ceil(h * this.density);
     const context = new OffscreenCanvasRenderingContext2D(width, height, new RenderingContextSettings(true), LengthMetricsUnit.PX);
     context.scale(this.density, this.density);
     const singleText = (title.length > 0) !== (subtitle.length > 0);
@@ -272,7 +315,7 @@ export class MarkerAppearance {
       : singleText ? this.wrapText(context, subtitle, textW, 13) : [this.fit(context, subtitle, textW)];
     const textH = titleLines.length * 14 + subtitleLines.length * 16
       + (titleLines.length + subtitleLines.length > 1 ? 2 : 0);
-    let textY = (this.height - textH) / 2;
+    let textY = (h - textH) / 2;
     context.fillStyle = '#FFFFFF';
     context.font = 'bold 11px sans-serif';
     for (const line of titleLines) {
@@ -288,25 +331,10 @@ export class MarkerAppearance {
     return this.bannerText;
   }
 
-  private drawImage(canvas: drawing.Canvas, imageData: image.PixelMap, x: number, y: number,
-    width: number, height: number): void {
-    // 原尺寸头像已经抗锯齿，按物理像素对齐，避免重复插值产生浅色外缘。
-    if (this.scale === 1) {
-      canvas.drawImage(imageData, Math.round(x), Math.round(y));
-    } else {
-      canvas.drawImageRect(imageData, { left: x, top: y, right: x + width, bottom: y + height },
-        new drawing.SamplingOptions(drawing.FilterMode.FILTER_MODE_LINEAR));
-    }
-  }
-
-  private async render(): Promise<void> {
-    if (!this.icon) return;
-    // 隐藏时 MapKit 仍保留图标。复用终态只跳过重复合成，不影响正在播放的帧。
-    const settled = this.scale === 1 && this.direction === this.targetDirection &&
-      this.expansion === this.expansionTarget();
-    const key = settled ? `${this.revision}:${this.direction}:${this.expansion}:${this.groundOffset}` : '';
-    if (settled && this.lastFrame && key === this.settledFrame) return;
-    const w = this.width, h = this.height;
+  private compose(source: MarkerImage): MarkerFrame {
+    const icon = source.pixels;
+    if (!icon) throw new Error('Missing marker image');
+    const w = source.width, h = source.height;
     const dot = this.flag('showAnchorDot') && typeof this.options['anchorDotColor'] === 'number';
     const dotSize = this.number('anchorDotSize', 8);
     const offset = this.options['anchorDotOffset'] as Array<number>;
@@ -319,10 +347,10 @@ export class MarkerAppearance {
     const textW = 100;
     const extension = this.hasText() ? 6 + textW + 12 : 0;
     const capsuleH = h;
-    const contentLeft = this.contentBounds.left / this.density;
-    const contentTop = this.contentBounds.top / this.density;
-    const contentWidth = (this.contentBounds.right - this.contentBounds.left) / this.density;
-    const contentHeight = (this.contentBounds.bottom - this.contentBounds.top) / this.density;
+    const contentLeft = source.bounds.left / this.density;
+    const contentTop = source.bounds.top / this.density;
+    const contentWidth = (source.bounds.right - source.bounds.left) / this.density;
+    const contentHeight = (source.bounds.bottom - source.bounds.top) / this.density;
     const markerRadius = Math.min(contentWidth, contentHeight) / 2;
     const centerOffsetX = contentLeft + contentWidth / 2 - this.anchorX * w;
     // The social marker's visible circle sits at the bottom of its bitmap.
@@ -370,35 +398,25 @@ export class MarkerAppearance {
     const minY = Math.min(0, top, expanded ? bannerTop : top, dot ? dotY - dotSize / 2 : 0) - 2;
     const maxY = Math.max(0, top + h, expanded ? bannerTop + capsuleH : top + h, dot ? dotY + dotSize / 2 : 0) + 2;
     const pixelW = Math.ceil((maxX - minX) * this.density), pixelH = Math.ceil((maxY - minY) * this.density);
-    // 直接写入 MapKit 接收的预乘透明度位图，不再逐帧从离屏画布读回整张图。
-    const frame = image.createPixelMapSync({
-      size: { width: pixelW, height: pixelH },
-      pixelFormat: image.PixelMapFormat.RGBA_8888,
-      alphaType: image.AlphaType.PREMUL,
-      editable: true
-    });
+    // 每帧都使用独立位图，不覆写已提交给 MapKit 的图像。
+    const frame = new MarkerFrame(pixelW, pixelH);
     try {
-      const canvas = new drawing.Canvas(frame);
+      const canvas = new drawing.Canvas(frame.pixels);
       canvas.clear({ alpha: 0, red: 0, green: 0, blue: 0 });
-      const density = this.density, factor = density * this.scale;
+      const density = this.density;
       const originX = -minX * density, originY = -minY * density;
       if (dot) {
         canvas.attachBrush(this.brush(this.number('anchorDotColor', 0)));
         canvas.drawCircle(originX + dotX * density, originY + dotY * density, dotSize * density / 2);
         canvas.detachBrush();
       }
-      // 头像、内圆和横幅共用一个原点。原尺寸对齐物理像素，缩放期间保留小数坐标。
-      let iconX = originX + left * factor, iconY = originY + top * factor;
-      if (this.scale === 1) {
-        iconX = Math.round(iconX);
-        iconY = Math.round(iconY);
-      }
+      const iconX = Math.round(originX + left * density), iconY = Math.round(originY + top * density);
       const showBanner = this.expansion > 0 && this.hasText();
       if (showBanner) {
-        const x = iconX + (bannerLeft - left) * factor;
-        const y = iconY + (bannerTop - top) * factor;
-        const right = iconX + (bannerRight - left) * factor;
-        const radius = capsuleH * factor / 2;
+        const x = iconX + (bannerLeft - left) * density;
+        const y = iconY + (bannerTop - top) * density;
+        const right = iconX + (bannerRight - left) * density;
+        const radius = capsuleH * density / 2;
         canvas.attachBrush(this.brush(this.number('bannerColor', 0xFFFFC200)));
         canvas.drawRoundRect(new drawing.RoundRect({ left: x, top: y, right: right, bottom: y + 2 * radius },
           radius, radius));
@@ -411,29 +429,38 @@ export class MarkerAppearance {
           canvas.save();
           canvas.clipRect({ left: x, top: y, right: right, bottom: y + 2 * radius });
           canvas.attachBrush(textBrush);
-          this.drawImage(canvas, this.textImage(textW), originX + textX * factor, y, textW * factor, capsuleH * factor);
+          canvas.drawImage(this.textImage(textW, h), Math.round(originX + textX * density), Math.round(y));
           canvas.detachBrush();
           canvas.restore();
         }
-      } else if (!expanded) {
+      } else if (!expanded && !this.flag('bannerManuallyControlled')) {
         this.clearBannerText();
       }
-      if (showBanner && this.contentBounds.roundAvatar) {
+      if (showBanner && source.bounds.roundAvatar) {
         // 横幅已经包含外圈，避免重复叠加头像边框导致接缝处突起。
-        const inset = AVATAR_BORDER * factor;
-        const side = w * factor - 2 * inset;
+        const inset = AVATAR_BORDER * density;
+        const side = w * density - 2 * inset;
         const x = iconX + inset, y = iconY + inset;
         canvas.clipRoundRect(new drawing.RoundRect({ left: x, top: y, right: x + side, bottom: y + side },
           side / 2, side / 2), drawing.ClipOp.INTERSECT, true);
       }
-      this.drawImage(canvas, this.icon, iconX, iconY, w * factor, h * factor);
-      await this.marker.setIcon(frame);
-      if (this.disposed) { await frame.release(); return; }
+      canvas.drawImage(icon, iconX, iconY);
       const anchorBiasX = dot ? markerRadius * 0.4 : 0;
-      this.marker.setMarkerAnchor((-minX + anchorBiasX) * this.density / pixelW,
-        -minY * this.density / pixelH);
-      this.settledFrame = key;
-      const old = this.lastFrame; this.lastFrame = frame;
+      frame.anchorU = (-minX + anchorBiasX) * density / pixelW;
+      frame.anchorV = -minY * density / pixelH;
+      return frame;
+    } catch (error) { frame.release(); throw new Error(String(error)); }
+  }
+
+  private async render(marker: map.Marker, source: MarkerImage, key: string): Promise<void> {
+    const frame = this.compose(source);
+    try {
+      await marker.setIcon(frame.pixels);
+      if (this.disposed) { await frame.release(); return; }
+      marker.setMarkerAnchor(frame.anchorU, frame.anchorV);
+      this.settledFrame = source === this.source ? key : '';
+      const old = this.lastFrame;
+      this.lastFrame = frame;
       if (old) await old.release();
     } catch (error) { await frame.release(); throw new Error(String(error)); }
   }
