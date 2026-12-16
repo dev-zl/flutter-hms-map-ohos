@@ -119,15 +119,21 @@ export class MapListenerHandler {
 
     this.bindMarker('markerDrag', (marker: map.Marker) => {
       const args: Record<string, Object> = {};
-      args[Param.MARKER_ID] = this.mapUtils.findDartIdByMarkerRef(marker);
-      args[Param.POSITION] = ToJson.latLng(marker.getPosition());
+      const id = this.mapUtils.findDartIdByMarkerRef(marker);
+      const position = marker.getPosition();
+      this.mapUtils.onMarkerDrag(id, position, false);
+      args[Param.MARKER_ID] = id;
+      args[Param.POSITION] = ToJson.latLng(position);
       this.invokeMethod(Method.MARKER_ON_DRAG, args);
     });
 
     this.bindMarker('markerDragEnd', (marker: map.Marker) => {
       const args: Record<string, Object> = {};
-      args[Param.MARKER_ID] = this.mapUtils.findDartIdByMarkerRef(marker);
-      args[Param.POSITION] = ToJson.latLng(marker.getPosition());
+      const id = this.mapUtils.findDartIdByMarkerRef(marker);
+      const position = marker.getPosition();
+      this.mapUtils.onMarkerDrag(id, position, true);
+      args[Param.MARKER_ID] = id;
+      args[Param.POSITION] = ToJson.latLng(position);
       this.invokeMethod(Method.MARKER_ON_DRAG_END, args);
     });
 

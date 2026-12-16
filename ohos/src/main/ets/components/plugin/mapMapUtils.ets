@@ -97,7 +97,7 @@ export class MapUtils implements MethodCallHandler {
   private markerZoom = new MarkerZoomIndex();
   private markerWrites: Promise<void> = Promise.resolve();
   private markerPanDirection: number = -1;
-  // 只把需要偏移且业务可见的标记放进网格，方向变化时按视野取候选标记。
+  // 网格只随坐标、换向能力和增删变化。缩放只更新可见状态，不反复移出和插入。
   private readonly panCellSize: number = 0.02;
   private panCells: Map<string, Map<string, MarkerController>> = new Map();
   private panCellById: Map<string, string> = new Map();
@@ -158,10 +158,12 @@ export class MapUtils implements MethodCallHandler {
     if (bucket?.size === 0) this.panCells.delete(key);
   }
   private reindexPanMarker(id: string, controller: MarkerController, position?: mapCommon.LatLng): void {
-    // 显隐、增删或坐标更新都通过这里同步索引；隐藏标记不会被查询到。
-    this.removePanMarker(id);
-    if (!controller.needsPanUpdate()) return;
+    if (!controller.supportsPan()) { this.removePanMarker(id); return; }
+    const previous = this.panCellById.get(id);
+    if (previous !== undefined && !position) return;
     const key = this.panCellKey(position ?? controller.getPosition());
+    if (key === previous) return;
+    this.removePanMarker(id);
     let bucket = this.panCells.get(key);
     if (!bucket) { bucket = new Map(); this.panCells.set(key, bucket); }
     bucket.set(id, controller);
@@ -170,7 +172,7 @@ export class MapUtils implements MethodCallHandler {
   private addVisiblePanIds(bucket: Map<string, MarkerController> | undefined,
                            bounds: mapCommon.LatLngBounds, result: Array<string>): void {
     bucket?.forEach((controller: MarkerController, id: string) => {
-      if (map.LatLngBoundsUtils.contains(bounds, controller.getPosition()))
+      if (controller.needsPanUpdate() && map.LatLngBoundsUtils.contains(bounds, controller.getPosition()))
         result.push(id);
     });
   }
@@ -508,7 +510,7 @@ export class MapUtils implements MethodCallHandler {
         const ctrl = this.markerControllers.get(id);
         if (!ctrl) continue;
         const requested = visibility[id];
-        ctrl.nativeMarker().setAlpha(requested ? 1 : 0);
+        ctrl.setAlpha(requested ? 1 : 0);
         if (requested && ctrl.minShowMapZoom !== undefined &&
             (!this.engineZoom(ctrl.minShowMapZoom) || ctrl.needsZoomEffects())) this.syncFirstMarkerZoom();
         this.indexZoom(id, ctrl, requested);
@@ -550,9 +552,11 @@ export class MapUtils implements MethodCallHandler {
       const visible = this.eligible(level) && requested;
       item[Param.VISIBLE] = visible;
       // 引擎负责 minZoom 时，SDK 只接收业务显隐，装饰仍按实际缩放级别启停。
+      if (item[Param.POSITION] !== undefined) {
+        this.syncMarkerPosition(dartId, ctrl, Convert.toLatLng(item[Param.POSITION]), true);
+      }
       ctrl.update(item, this.engineZoom(level) ? requested : visible);
-      this.emojiAnimator.configure(dartId, ctrl.nativeMarker(), item);
-      ctrl.setGroundOffset(this.markerGroundOffsets.get(this.groundKey(ctrl.getPosition())) ?? 0);
+      this.emojiAnimator.configure(dartId, ctrl, item);
       this.registerZoom(dartId, ctrl, requested, visible);
       if (item[Param.CLUSTERABLE] !== undefined) {
         const clusterable = item[Param.CLUSTERABLE] as boolean;
@@ -568,6 +572,22 @@ export class MapUtils implements MethodCallHandler {
       }
     } else {
       hilog.warn(0x0000, TAG, `marker update ignored: controller not found for dartId=${dartId}`);
+    }
+  }
+
+  private syncMarkerPosition(id: string, ctrl: MarkerController, position: mapCommon.LatLng, writeMarker: boolean): void {
+    if (!ctrl.updatePosition(position, writeMarker)) return;
+    ctrl.setGroundOffset(this.markerGroundOffsets.get(this.groundKey(position)) ?? 0);
+    this.reindexPanMarker(id, ctrl, position);
+  }
+
+  onMarkerDrag(id: string, position: mapCommon.LatLng, finished: boolean): void {
+    const ctrl = this.markerControllers.get(id);
+    if (!ctrl) return;
+    this.syncMarkerPosition(id, ctrl, position, false);
+    if (finished && this.clusterableMarkers.has(id)) {
+      this.clusterableMarkers.set(id, position);
+      this.scheduleClusterRebuild();
     }
   }
 
@@ -647,12 +667,11 @@ export class MapUtils implements MethodCallHandler {
   private applyZoomEffects(id: string, ctrl: MarkerController, visible: boolean, writeMarker: boolean,
     bounds?: mapCommon.LatLngBounds): void {
     const position = ctrl.getPosition();
+    if (ctrl.hasCustomAnimation()) this.syncMarkerPosition(id, ctrl, position, false);
     const animatePop = !visible || !bounds || map.LatLngBoundsUtils.contains(bounds, position);
-    const opaque = visible && ctrl.nativeMarker().getAlpha() > 0;
-    ctrl.applyVisibility(visible, opaque, this.markerPanDirection,
-      this.markerGroundOffsets.get(this.groundKey(position)) ?? 0, writeMarker, animatePop);
+    const opaque = visible && ctrl.hasAlpha();
+    ctrl.applyVisibility(visible, opaque, this.markerPanDirection, writeMarker, animatePop);
     this.emojiAnimator.setVisible(id, opaque);
-    this.reindexPanMarker(id, ctrl, position);
   }
 
   private unindexZoom(id: string, ctrl: MarkerController): void {
@@ -671,9 +690,8 @@ export class MapUtils implements MethodCallHandler {
     if (level !== undefined && (!this.engineZoom(level) || ctrl.needsZoomEffects())) {
       this.indexZoom(id, ctrl, requested);
       this.applyZoomEffects(id, ctrl, visible, !this.engineZoom(level));
-    } else {
-      this.reindexPanMarker(id, ctrl);
     }
+    this.reindexPanMarker(id, ctrl);
   }
 
   // ====================== Polyline update ======================
@@ -958,10 +976,11 @@ export class MapUtils implements MethodCallHandler {
       const marker = await controller.addMarker(opts);
       if (controller !== this.mapController) { marker.remove(); return; }
       const id = dartId.length > 0 ? dartId : (marker.getId() ?? `m_${Date.now()}`);
-      const markerController = new MarkerController(marker, this.context, this.assetResolver, this.markerImages);
+      const markerController = new MarkerController(marker, opts, this.context, this.assetResolver, this.markerImages);
       const previous = this.markerControllers.get(id);
       if (previous) {
         this.unindexZoom(id, previous);
+        this.removePanMarker(id);
         this.nativeToDartId.delete(previous.getNativeId());
         this.emojiAnimator.remove(id);
         previous.delete();
@@ -974,7 +993,7 @@ export class MapUtils implements MethodCallHandler {
       const visible = requestedVisible && this.eligible(level);
       data[Param.VISIBLE] = visible;
       this.markerControllers.set(id, markerController);
-      this.emojiAnimator.configure(id, marker, data);
+      this.emojiAnimator.configure(id, markerController, data);
       markerController.configureAppearance(data,
         this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection, prepared);
       prepared = undefined;

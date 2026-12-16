@@ -1,6 +1,7 @@
 import { map, mapCommon } from '@kit.MapKit';
 import { image } from '@kit.ImageKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { MarkerController } from './overlayControllers';
 
 // 帧序列以目录为键。多个标记共用同一个加载任务和解码结果。
 class EmojiSequence {
@@ -16,7 +17,7 @@ class EmojiSequence {
   }
 }
 class EmojiEntry {
-  marker: map.Marker;
+  owner: MarkerController;
   sequence: EmojiSequence;
   playing: boolean;
   visible: boolean;
@@ -24,8 +25,9 @@ class EmojiEntry {
   // 每个 Marker 有独立的原生动画对象，使用共享的解码帧。
   animation: map.PlayImageAnimation | null = null;
   revision: number = 0;
-  constructor(marker: map.Marker, sequence: EmojiSequence, playing: boolean, visible: boolean) {
-    this.marker = marker; this.sequence = sequence; this.playing = playing; this.visible = visible;
+  get marker(): map.Marker { return this.owner.nativeMarker(); }
+  constructor(owner: MarkerController, sequence: EmojiSequence, playing: boolean, visible: boolean) {
+    this.owner = owner; this.sequence = sequence; this.playing = playing; this.visible = visible;
   }
 }
 
@@ -42,7 +44,7 @@ export class EmojiAnimator {
 
   setMap(controller: map.MapComponentController): void { this.controller = controller; }
 
-  configure(id: string, marker: map.Marker, data: Record<string, Object>): void {
+  configure(id: string, owner: MarkerController, data: Record<string, Object>): void {
     if (this.disposed) return;
     const spec = data['emojiAnimation'] as Record<string, Object> | undefined;
     if (!spec || typeof spec['directory'] !== 'string') { this.remove(id); return; }
@@ -54,9 +56,9 @@ export class EmojiAnimator {
       this.lastError = 'Invalid emoji sequence'; this.remove(id); return;
     }
     const playing = spec['playing'] !== false;
-    const visible = data['visible'] !== false && (typeof data['alpha'] !== 'number' || (data['alpha'] as number) > 0);
+    const visible = data['visible'] !== false && owner.hasAlpha();
     const old = this.entries.get(id);
-    if (old && old.marker === marker && old.sequence.directory === directory) {
+    if (old && old.owner === owner && old.sequence.directory === directory) {
       old.playing = playing; old.visible = visible;
       this.refresh(); return;
     }
@@ -67,7 +69,7 @@ export class EmojiAnimator {
       this.sequences.set(directory, sequence);
     }
     sequence.references++;
-    const entry = new EmojiEntry(marker, sequence, playing, visible);
+    const entry = new EmojiEntry(owner, sequence, playing, visible);
     this.entries.set(id, entry);
     // 首次引用才开始解码，同一资源后续加入的标记等待这一轮加载。
     if (!sequence.loading) sequence.loading = this.decode(sequence);
@@ -128,7 +130,7 @@ export class EmojiAnimator {
     try { bounds = this.controller?.getProjection().getVisibleRegion().bounds; } catch (_) { /* map not ready */ }
     this.visibleCount = 0;
     this.entries.forEach((entry: EmojiEntry) => {
-      const p = entry.marker.getPosition();
+      const p = entry.owner.getPosition();
       // 跨越 180° 经线时，经度范围分成两段，需分别判断。
       const inBounds = !bounds || (p.latitude >= bounds.southwest.latitude && p.latitude <= bounds.northeast.latitude &&
         (bounds.southwest.longitude <= bounds.northeast.longitude

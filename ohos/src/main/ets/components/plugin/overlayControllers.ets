@@ -64,6 +64,9 @@ export class MarkerController {
   nativeMarker(): map.Marker { return this.marker; }
   private emojiEnabled: boolean = false;
   private marker: map.Marker;
+  private position: mapCommon.LatLng;
+  private alpha: number;
+  private customAnimation: boolean = false;
   private markerImages: MarkerImageCache;
   private appearance: MarkerAppearance | null = null;
   private groundOffset: number = 0;
@@ -91,9 +94,8 @@ export class MarkerController {
       typeof options?.['bannerSubtitle'] === 'string' && (options['bannerSubtitle'] as string).length > 0;
     this.panEnabled = options?.['showAnchorDot'] === true || options?.['swayOnPan'] === true ||
       options?.['bannerExpanded'] === true;
-    // 业务隐藏或透明时不进原生视野索引；放大后显示会重新配置并入索引。
-    this.panVisible = data[Param.VISIBLE] !== false &&
-      (typeof data[Param.ALPHA] !== 'number' || (data[Param.ALPHA] as number) > 0);
+    // 网格只记录位置，显隐和透明度决定是否参与换向。
+    this.panVisible = data[Param.VISIBLE] !== false && this.hasAlpha();
     // 动态表情由 MapKit 帧动画接管，避免普通标记装饰覆盖正在播放的图标。
     if (prepared) {
       this.appearance = prepared;
@@ -108,14 +110,14 @@ export class MarkerController {
     }
   }
   pan(direction: number, animated: boolean = true): void { this.direction = direction; this.appearance?.pan(direction, animated); }
+  supportsPan(): boolean { return this.panEnabled; }
   needsPanUpdate(): boolean { return this.panEnabled && this.panVisible; }
-  applyVisibility(visible: boolean, opaque: boolean, direction: number, groundOffset: number, writeMarker: boolean,
+  applyVisibility(visible: boolean, opaque: boolean, direction: number, writeMarker: boolean,
     animatePop: boolean = true): void {
     if (writeMarker) this.marker.setVisible(visible);
     this.panVisible = opaque;
     this.direction = direction;
-    this.groundOffset = groundOffset;
-    this.appearance?.setVisibility(visible, direction, groundOffset, animatePop);
+    this.appearance?.setVisibility(visible, direction, this.groundOffset, animatePop);
   }
   eligibleForAutoBanner(): boolean {
     return this.showAnchorDot && this.panVisible && this.hasBannerText &&
@@ -129,11 +131,14 @@ export class MarkerController {
 
   constructor(
     marker: map.Marker,
+    options: mapCommon.MarkerOptions,
     ctx: common.UIAbilityContext | null,
     assetPathResolver: ((name: string, pkg?: string) => string) | null,
     markerImages: MarkerImageCache
   ) {
     this.marker = marker;
+    this.position = options.position;
+    this.alpha = options.alpha ?? 1;
     this.markerImages = markerImages;
     this.ctx = ctx;
     this.assetPathResolver = assetPathResolver;
@@ -145,7 +150,7 @@ export class MarkerController {
   }
 
   update(data: Record<string, Object>, nativeVisible?: boolean): void {
-    if (data[Param.ALPHA] !== undefined) this.marker.setAlpha(data[Param.ALPHA] as number);
+    if (data[Param.ALPHA] !== undefined) this.setAlpha(data[Param.ALPHA] as number);
     if (data[Param.ANCHOR] !== undefined && !MarkerAppearance.enabled(data)) {
       const a = data[Param.ANCHOR] as Array<number>;
       if (Array.isArray(a)) this.marker.setMarkerAnchor(a[0], a[1]);
@@ -164,9 +169,6 @@ export class MarkerController {
           });
         }
       });
-    }
-    if (data[Param.POSITION] !== undefined) {
-      this.marker.setPosition(Convert.toLatLng(data[Param.POSITION]));
     }
     if (data[Param.ROTATION] !== undefined) this.marker.setRotation(data[Param.ROTATION] as number);
     if (data[Param.TITLE] !== undefined) this.marker.setTitle(data[Param.TITLE] as string);
@@ -194,6 +196,8 @@ export class MarkerController {
       if (anim) {
         try {
           this.marker.setAnimation(anim);
+          // 调用方的动画可能改变坐标或透明度。普通头像的原生弹出缩放不经过这里。
+          this.customAnimation = true;
           hilog.info(0x0000, TAG, `marker.setAnimation success nativeId=${this.getNativeId()}`);
         } catch (e) {
           hilog.warn(0x0000, TAG, `marker.setAnimation failed: ${e}`);
@@ -221,7 +225,23 @@ export class MarkerController {
 
   getMarker(): map.Marker { return this.marker; }
   getNativeId(): string { return this.marker.getId() ?? ''; }
-  getPosition(): mapCommon.LatLng { return this.marker.getPosition(); }
+  getPosition(): mapCommon.LatLng {
+    return this.customAnimation ? this.marker.getPosition() : this.position;
+  }
+  hasCustomAnimation(): boolean { return this.customAnimation; }
+  hasAlpha(): boolean { return (this.customAnimation ? this.marker.getAlpha() : this.alpha) > 0; }
+  setAlpha(value: number): void {
+    if (!this.customAnimation && this.alpha === value) return;
+    this.marker.setAlpha(value);
+    this.alpha = value;
+  }
+  // 业务更新才写入 SDK。原生拖拽和动画回调只同步已有位置。
+  updatePosition(position: mapCommon.LatLng, writeMarker: boolean): boolean {
+    const moved = this.position.latitude !== position.latitude || this.position.longitude !== position.longitude;
+    if (writeMarker && (moved || this.customAnimation)) this.marker.setPosition(position);
+    if (moved) this.position = position;
+    return moved;
+  }
 }
 
 export class PolylineController {
