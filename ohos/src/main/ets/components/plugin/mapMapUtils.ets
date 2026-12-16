@@ -1,4 +1,4 @@
-import { MarkerAppearance } from './markerAppearance';
+import { MarkerAppearance, MarkerPopLimiter } from './markerAppearance';
 import { MarkerImageCache } from './markerImages';
 import { MarkerZoomIndex } from './markerZoomIndex';
 /*
@@ -49,6 +49,45 @@ interface MassPointGroup {
   items: Array<mapCommon.MassPointItem>;
 }
 
+enum MarkerRange { Outside, Margin, Inside }
+
+// 每份视野只计算一次边距。边缘头像仍同步方向，只有中心坐标在视野内才播放弹出。
+class MarkerViewport {
+  private readonly bounds?: mapCommon.LatLngBounds;
+  private readonly dx: number = 0;
+  private readonly dy: number = 0;
+
+  constructor(bounds?: mapCommon.LatLngBounds) {
+    this.bounds = bounds;
+    if (!bounds) return;
+    const sw = bounds.southwest, ne = bounds.northeast;
+    this.dx = (ne.longitude - sw.longitude) * 0.08;
+    this.dy = (ne.latitude - sw.latitude) * 0.06;
+  }
+
+  range(position: mapCommon.LatLng): MarkerRange {
+    if (!this.bounds) return MarkerRange.Margin;
+    const sw = this.bounds.southwest, ne = this.bounds.northeast;
+    if (this.dx <= 0 || this.dy <= 0 || sw.longitude - this.dx < -180 || ne.longitude + this.dx > 180) {
+      // 跨日期变更线时保留原来的方向同步行为，经度包含关系交给 MapKit。
+      return map.LatLngBoundsUtils.contains(this.bounds, position) ? MarkerRange.Inside : MarkerRange.Margin;
+    }
+    const x = Math.max(sw.longitude - position.longitude, position.longitude - ne.longitude);
+    const y = Math.max(sw.latitude - position.latitude, position.latitude - ne.latitude);
+    if (x <= 0 && y <= 0) return MarkerRange.Inside;
+    return x <= this.dx && y <= this.dy ? MarkerRange.Margin : MarkerRange.Outside;
+  }
+}
+
+// 只在放大跨过阈值时创建。先保留至多 limit 个候选，超过上限则整批直接显示。
+class MarkerPopBatch {
+  readonly viewport: MarkerViewport;
+  readonly candidates: MarkerController[] = [];
+  overflow: boolean = false;
+
+  constructor(viewport: MarkerViewport) { this.viewport = viewport; }
+}
+
 /** Looks up a Flutter asset's path inside the host hap. */
 export type AssetPathResolver = (assetName: string, packageName?: string) => string;
 
@@ -93,6 +132,9 @@ export class MapUtils implements MethodCallHandler {
   private methodChannel: MethodChannel | null = null;
 
   private markerImages: MarkerImageCache = new MarkerImageCache();
+  private markerPops: MarkerPopLimiter = new MarkerPopLimiter(12);
+  private markerViewport?: MarkerViewport;
+  private viewportTime: number = 0;
   private markerControllers: Map<string, MarkerController> = new Map();
   private markerZoom = new MarkerZoomIndex();
   private markerWrites: Promise<void> = Promise.resolve();
@@ -516,7 +558,8 @@ export class MapUtils implements MethodCallHandler {
         this.indexZoom(id, ctrl, requested);
         const visible = this.eligible(ctrl.minShowMapZoom) && requested;
         ctrl.nativeMarker().setVisible(this.engineZoom(ctrl.minShowMapZoom) ? requested : visible);
-        this.applyZoomEffects(id, ctrl, visible, false);
+        const inView = visible && ctrl.canPop() && this.popViewport().range(ctrl.getPosition()) === MarkerRange.Inside;
+        this.applyZoomEffects(id, ctrl, visible, false, inView);
       }
     }
 
@@ -555,9 +598,11 @@ export class MapUtils implements MethodCallHandler {
       if (item[Param.POSITION] !== undefined) {
         this.syncMarkerPosition(dartId, ctrl, Convert.toLatLng(item[Param.POSITION]), true);
       }
-      ctrl.update(item, this.engineZoom(level) ? requested : visible);
+      const inView = visible && ctrl.canPopOnUpdate(item) &&
+        this.popViewport().range(ctrl.getPosition()) === MarkerRange.Inside;
+      ctrl.update(item, this.engineZoom(level) ? requested : visible, inView);
       this.emojiAnimator.configure(dartId, ctrl, item);
-      this.registerZoom(dartId, ctrl, requested, visible);
+      this.registerZoom(dartId, ctrl, requested, visible, inView);
       if (item[Param.CLUSTERABLE] !== undefined) {
         const clusterable = item[Param.CLUSTERABLE] as boolean;
         if (clusterable) {
@@ -633,44 +678,54 @@ export class MapUtils implements MethodCallHandler {
   hasMarkerZoomWork(): boolean { return !this.markerZoom.isEmpty(); }
 
   onMarkerZoom(zoom: number): void {
-    // 仅在越过显隐阈值时查询一次视野。预留边缘空间，避免裁掉半露出的头像。
-    let bounds: mapCommon.LatLngBounds | undefined = undefined;
-    let queried = false;
+    this.markerViewport = undefined;
+    let batch: MarkerPopBatch | undefined;
     this.markerZoom.move(zoom, (id: string, eligible: boolean) => {
       const ctrl = this.markerControllers.get(id);
       if (!ctrl) return;
-      if (eligible && !queried) {
-        queried = true;
-        bounds = this.popBounds();
-      }
-      this.applyZoomEffects(id, ctrl, eligible, !this.engineZoom(ctrl.minShowMapZoom), bounds);
+      const checkViewport = eligible && ctrl.hasAppearance();
+      if (checkViewport && !batch) batch = new MarkerPopBatch(this.popViewport());
+      this.applyZoomEffects(id, ctrl, eligible, !this.engineZoom(ctrl.minShowMapZoom), false,
+        checkViewport ? batch : undefined);
     });
-  }
-
-  private popBounds(): mapCommon.LatLngBounds | undefined {
-    try {
-      const region = this.mapController?.getProjection().getVisibleRegion().bounds;
-      if (!region) return undefined;
-      const sw = region.southwest, ne = region.northeast;
-      const dx = (ne.longitude - sw.longitude) * 0.25;
-      const dy = (ne.latitude - sw.latitude) * 0.15;
-      if (dx <= 0 || dy <= 0 || sw.longitude - dx < -180 || ne.longitude + dx > 180) return undefined;
-      return {
-        southwest: { latitude: Math.max(-90, sw.latitude - dy), longitude: sw.longitude - dx },
-        northeast: { latitude: Math.min(90, ne.latitude + dy), longitude: ne.longitude + dx }
-      };
-    } catch (_) {
-      return undefined;
+    if (!batch) return;
+    for (const ctrl of batch.candidates) {
+      ctrl.applyVisibility(true, true, this.markerPanDirection, !this.engineZoom(ctrl.minShowMapZoom),
+        true, !batch.overflow);
     }
   }
 
+  private popViewport(): MarkerViewport {
+    // 批量创建或更新时短暂复用视野，相机移动时由 onMarkerZoom 主动失效。
+    const now = Date.now();
+    if (this.markerViewport && now - this.viewportTime < 16) return this.markerViewport;
+    let bounds: mapCommon.LatLngBounds | undefined;
+    try {
+      bounds = this.mapController?.getProjection().getVisibleRegion().bounds;
+    } catch (_) { /* 地图尚未就绪时直接显示 */ }
+    this.viewportTime = now;
+    this.markerViewport = new MarkerViewport(bounds);
+    return this.markerViewport;
+  }
+
   private applyZoomEffects(id: string, ctrl: MarkerController, visible: boolean, writeMarker: boolean,
-    bounds?: mapCommon.LatLngBounds): void {
+    allowPop: boolean, batch?: MarkerPopBatch): void {
     const position = ctrl.getPosition();
     if (ctrl.hasCustomAnimation()) this.syncMarkerPosition(id, ctrl, position, false);
-    const animatePop = !visible || !bounds || map.LatLngBoundsUtils.contains(bounds, position);
     const opaque = visible && ctrl.hasAlpha();
-    ctrl.applyVisibility(visible, opaque, this.markerPanDirection, writeMarker, animatePop);
+    let syncDirection = true;
+    if (batch) {
+      const range = batch.viewport.range(position);
+      syncDirection = range !== MarkerRange.Outside;
+      if (!batch.overflow && range === MarkerRange.Inside && opaque && ctrl.canPop()) {
+        if (batch.candidates.length < this.markerPops.limit) {
+          batch.candidates.push(ctrl);
+          return;
+        }
+        batch.overflow = true;
+      }
+    }
+    ctrl.applyVisibility(visible, opaque, this.markerPanDirection, writeMarker, syncDirection, allowPop);
     this.emojiAnimator.setVisible(id, opaque);
   }
 
@@ -685,11 +740,11 @@ export class MapUtils implements MethodCallHandler {
     else this.markerZoom.remove(id, level);
   }
 
-  private registerZoom(id: string, ctrl: MarkerController, requested: boolean, visible: boolean): void {
+  private registerZoom(id: string, ctrl: MarkerController, requested: boolean, visible: boolean, inView: boolean): void {
     const level = ctrl.minShowMapZoom;
     if (level !== undefined && (!this.engineZoom(level) || ctrl.needsZoomEffects())) {
       this.indexZoom(id, ctrl, requested);
-      this.applyZoomEffects(id, ctrl, visible, !this.engineZoom(level));
+      this.applyZoomEffects(id, ctrl, visible, !this.engineZoom(level), inView);
     }
     this.reindexPanMarker(id, ctrl);
   }
@@ -947,7 +1002,7 @@ export class MapUtils implements MethodCallHandler {
       if (iconData !== undefined && iconData !== null) {
         if (MarkerAppearance.enabled(data) &&
             typeof (data['emojiAnimation'] as Record<string, Object> | undefined)?.['directory'] !== 'string') {
-          prepared = new MarkerAppearance(this.markerImages);
+          prepared = new MarkerAppearance(this.markerImages, this.markerPops);
           await prepared.prepare(data, opts,
             this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection);
         } else if (Convert.isFromBytesIcon(iconData)) {
@@ -976,7 +1031,8 @@ export class MapUtils implements MethodCallHandler {
       const marker = await controller.addMarker(opts);
       if (controller !== this.mapController) { marker.remove(); return; }
       const id = dartId.length > 0 ? dartId : (marker.getId() ?? `m_${Date.now()}`);
-      const markerController = new MarkerController(marker, opts, this.context, this.assetResolver, this.markerImages);
+      const markerController = new MarkerController(marker, opts, this.context, this.assetResolver, this.markerImages,
+        this.markerPops);
       const previous = this.markerControllers.get(id);
       if (previous) {
         this.unindexZoom(id, previous);
@@ -994,10 +1050,12 @@ export class MapUtils implements MethodCallHandler {
       data[Param.VISIBLE] = visible;
       this.markerControllers.set(id, markerController);
       this.emojiAnimator.configure(id, markerController, data);
+      const inView = visible && markerController.hasAlpha() && prepared?.canPop() === true &&
+        this.popViewport().range(opts.position) === MarkerRange.Inside;
       markerController.configureAppearance(data,
-        this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection, prepared);
+        this.markerGroundOffsets.get(this.groundKey(opts.position)) ?? 0, this.markerPanDirection, inView, prepared);
       prepared = undefined;
-      this.registerZoom(id, markerController, requestedVisible, visible);
+      this.registerZoom(id, markerController, requestedVisible, visible, inView);
       const nativeId = marker.getId() ?? '';
       if (nativeId) this.nativeToDartId.set(nativeId, id);
 

@@ -20,7 +20,7 @@ import { common } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 
 import { Param } from './constants/Param';
-import { MarkerAppearance } from './markerAppearance';
+import { MarkerAppearance, MarkerPopLimiter } from './markerAppearance';
 import { MarkerImageCache } from './markerImages';
 import { Convert } from './utils/Convert';
 import { AnimationConvert } from './animationAnimationConvert';
@@ -60,7 +60,8 @@ async function resolveIcon(
 export class MarkerController {
   minShowMapZoom: number | undefined = undefined;
 
-  needsZoomEffects(): boolean { return this.emojiEnabled || this.appearance !== null; }
+  hasAppearance(): boolean { return this.appearance !== null; }
+  needsZoomEffects(): boolean { return this.emojiEnabled || this.hasAppearance(); }
   nativeMarker(): map.Marker { return this.marker; }
   private emojiEnabled: boolean = false;
   private marker: map.Marker;
@@ -68,6 +69,7 @@ export class MarkerController {
   private alpha: number;
   private customAnimation: boolean = false;
   private markerImages: MarkerImageCache;
+  private markerPops: MarkerPopLimiter;
   private appearance: MarkerAppearance | null = null;
   private groundOffset: number = 0;
   private direction: number = -1;
@@ -80,7 +82,7 @@ export class MarkerController {
   private deleted: boolean = false;
   private iconRevision: number = 0;
 
-  configureAppearance(data: Record<string, Object>, groundOffset: number, direction: number,
+  configureAppearance(data: Record<string, Object>, groundOffset: number, direction: number, inView: boolean,
     prepared?: MarkerAppearance): void {
     this.groundOffset = groundOffset; this.direction = direction;
     const emoji = data['emojiAnimation'] as Record<string, Object> | undefined;
@@ -96,13 +98,14 @@ export class MarkerController {
       options?.['bannerExpanded'] === true;
     // 网格只记录位置，显隐和透明度决定是否参与换向。
     this.panVisible = data[Param.VISIBLE] !== false && this.hasAlpha();
+    const allowPop = inView && this.panVisible && !this.customAnimation && !this.emojiEnabled;
     // 动态表情由 MapKit 帧动画接管，避免普通标记装饰覆盖正在播放的图标。
     if (prepared) {
       this.appearance = prepared;
-      prepared.attach(this.marker, data[Param.VISIBLE] !== false, direction, groundOffset);
+      prepared.attach(this.marker, data[Param.VISIBLE] !== false, direction, groundOffset, allowPop);
     } else if (!this.emojiEnabled && MarkerAppearance.enabled(data)) {
-      if (!this.appearance) this.appearance = new MarkerAppearance(this.markerImages, this.marker);
-      this.appearance.configure(data, groundOffset, direction).catch((error: Error) => {
+      if (!this.appearance) this.appearance = new MarkerAppearance(this.markerImages, this.markerPops, this.marker);
+      this.appearance.configure(data, groundOffset, direction, allowPop).catch((error: Error) => {
         hilog.warn(0, TAG, `marker appearance failed: ${error.message}`);
       });
     } else if (this.appearance) {
@@ -112,12 +115,22 @@ export class MarkerController {
   pan(direction: number, animated: boolean = true): void { this.direction = direction; this.appearance?.pan(direction, animated); }
   supportsPan(): boolean { return this.panEnabled; }
   needsPanUpdate(): boolean { return this.panEnabled && this.panVisible; }
+  canPop(): boolean {
+    return !this.emojiEnabled && !this.customAnimation && this.appearance?.canPop() === true;
+  }
+  canPopOnUpdate(data: Record<string, Object>): boolean {
+    // 更新已显示头像的横幅、坐标等属性时，不需要重新查询弹出视野。
+    if (this.appearance?.isVisible() || this.customAnimation || data[Param.ALPHA] === 0) return false;
+    const options = data['appearance'] as Record<string, Object> | undefined;
+    return options ? options['popOnAppear'] === true : this.canPop();
+  }
   applyVisibility(visible: boolean, opaque: boolean, direction: number, writeMarker: boolean,
-    animatePop: boolean = true): void {
+    syncDirection: boolean, allowPop: boolean): void {
     if (writeMarker) this.marker.setVisible(visible);
     this.panVisible = opaque;
     this.direction = direction;
-    this.appearance?.setVisibility(visible, direction, this.groundOffset, animatePop);
+    this.appearance?.setVisibility(visible, direction, this.groundOffset, syncDirection,
+      allowPop && opaque && !this.customAnimation && !this.emojiEnabled);
   }
   eligibleForAutoBanner(): boolean {
     return this.showAnchorDot && this.panVisible && this.hasBannerText &&
@@ -134,12 +147,14 @@ export class MarkerController {
     options: mapCommon.MarkerOptions,
     ctx: common.UIAbilityContext | null,
     assetPathResolver: ((name: string, pkg?: string) => string) | null,
-    markerImages: MarkerImageCache
+    markerImages: MarkerImageCache,
+    markerPops: MarkerPopLimiter
   ) {
     this.marker = marker;
     this.position = options.position;
     this.alpha = options.alpha ?? 1;
     this.markerImages = markerImages;
+    this.markerPops = markerPops;
     this.ctx = ctx;
     this.assetPathResolver = assetPathResolver;
   }
@@ -149,7 +164,7 @@ export class MarkerController {
     try { this.marker.remove(); } catch (e) { hilog.warn(0x0000, TAG, `marker.remove failed: ${e}`); }
   }
 
-  update(data: Record<string, Object>, nativeVisible?: boolean): void {
+  update(data: Record<string, Object>, nativeVisible?: boolean, inView: boolean = false): void {
     if (data[Param.ALPHA] !== undefined) this.setAlpha(data[Param.ALPHA] as number);
     if (data[Param.ANCHOR] !== undefined && !MarkerAppearance.enabled(data)) {
       const a = data[Param.ANCHOR] as Array<number>;
@@ -188,13 +203,14 @@ export class MarkerController {
     if (data[Param.Z_INDEX] !== undefined) this.marker.setZIndex(data[Param.Z_INDEX] as number);
     if (data['appearance'] !== undefined) {
       if (MarkerAppearance.enabled(data)) this.iconRevision++;
-      this.configureAppearance(data, this.groundOffset, this.direction);
+      this.configureAppearance(data, this.groundOffset, this.direction, inView);
     }
     if (data[Param.ANIMATION] !== undefined && data[Param.ANIMATION] !== '[]') {
       // Dart sends a JSON STRING here (see lib/src/utils/to_json.dart animationSetToJson).
       const anim = AnimationConvert.decodeAnimationString(data[Param.ANIMATION]);
       if (anim) {
         try {
+          this.appearance?.stopPop();
           this.marker.setAnimation(anim);
           // 调用方的动画可能改变坐标或透明度。普通头像的原生弹出缩放不经过这里。
           this.customAnimation = true;
@@ -234,6 +250,7 @@ export class MarkerController {
     if (!this.customAnimation && this.alpha === value) return;
     this.marker.setAlpha(value);
     this.alpha = value;
+    if (value <= 0) this.appearance?.stopPop();
   }
   // 业务更新才写入 SDK。原生拖拽和动画回调只同步已有位置。
   updatePosition(position: mapCommon.LatLng, writeMarker: boolean): boolean {

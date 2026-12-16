@@ -6,11 +6,37 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Convert } from './utils/Convert';
 import { AVATAR_BORDER, MarkerFrame, MarkerImage, MarkerImageCache } from './markerImages';
 
+/** 同一地图同时播放的出现动画数量上限，超出的标记直接以终态显示。 */
+export class MarkerPopLimiter {
+  readonly limit: number;
+  private ends: Map<map.Marker, number> = new Map();
+
+  constructor(limit: number) {
+    this.limit = limit;
+  }
+
+  tryStart(marker: map.Marker, duration: number): boolean {
+    const now = Date.now();
+    // 正常结束按时长回收，提前取消按 Marker 释放，不为每个头像创建计时器。
+    this.ends.forEach((end: number, owner: map.Marker) => {
+      if (end <= now) this.ends.delete(owner);
+    });
+    if (this.ends.size >= this.limit) return false;
+    this.ends.set(marker, now + duration);
+    return true;
+  }
+
+  release(marker: map.Marker): void {
+    this.ends.delete(marker);
+  }
+}
+
 /** 缩放由 MapKit 播放，只有方向、横幅或图标内容改变才重新合成。 */
 export class MarkerAppearance {
   private marker: map.Marker | null = null;
   private options: Record<string, Object> = {};
   private images: MarkerImageCache;
+  private pops: MarkerPopLimiter;
   private source: MarkerImage | null = null;
   private anchorX: number = 0.5;
   private anchorY: number = 1;
@@ -35,11 +61,12 @@ export class MarkerAppearance {
   private styleKey: string = '';
   private settledFrame: string = '';
   private bannerText: image.PixelMap | null = null;
-  private animatePop: boolean = true;
+  private allowPop: boolean = false;
   private density: number = vp2px(1);
 
-  constructor(images: MarkerImageCache, marker: map.Marker | null = null) {
+  constructor(images: MarkerImageCache, pops: MarkerPopLimiter, marker: map.Marker | null = null) {
     this.images = images;
+    this.pops = pops;
     this.marker = marker;
   }
 
@@ -74,14 +101,15 @@ export class MarkerAppearance {
     }
   }
 
-  attach(marker: map.Marker, visible: boolean, direction: number, groundOffset: number): void {
+  attach(marker: map.Marker, visible: boolean, direction: number, groundOffset: number, allowPop: boolean): void {
     this.marker = marker;
-    this.setVisibility(visible, direction, groundOffset);
+    this.setVisibility(visible, direction, groundOffset, true, allowPop);
   }
 
-  async configure(data: Record<string, Object>, groundOffset: number, direction: number): Promise<void> {
+  async configure(data: Record<string, Object>, groundOffset: number, direction: number,
+    allowPop: boolean = false): Promise<void> {
     const revision = ++this.revision;
-    this.animatePop = true;
+    this.allowPop = allowPop;
     this.requestedVisible = data['visible'] !== false;
     this.groundOffset = groundOffset;
     this.targetDirection = direction;
@@ -113,10 +141,18 @@ export class MarkerAppearance {
     if (this.marker) this.applyVisibility();
   }
 
-  setVisibility(visible: boolean, direction: number, groundOffset: number, animatePop: boolean = true): void {
-    this.animatePop = animatePop || this.expansionTarget() > 0;
-    // 屏幕外的头像保留原方向，进入视野时由 refreshVisiblePanMarkers 同步。
-    const target = visible && this.animatePop ? direction : this.targetDirection;
+  isVisible(): boolean { return this.visible; }
+
+  canPop(): boolean {
+    return !this.visible && !this.disposed && this.source !== null && !this.customAnimation &&
+      this.flag('popOnAppear') && this.number('popDurationMs', 280) > 0;
+  }
+
+  setVisibility(visible: boolean, direction: number, groundOffset: number, syncDirection: boolean,
+    allowPop: boolean): void {
+    this.allowPop = allowPop;
+    // 展开的横幅继续同步方向，但不能因此获得屏幕外的弹出资格。
+    const target = visible && (syncDirection || this.expansionTarget() > 0) ? direction : this.targetDirection;
     if (this.visible === visible && this.requestedVisible === visible &&
         this.targetDirection === target && this.groundOffset === groundOffset) return;
     this.targetDirection = target;
@@ -128,13 +164,11 @@ export class MarkerAppearance {
 
   private applyVisibility(): void {
     const wasVisible = this.visible;
+    if (!wasVisible && this.requestedVisible) this.popPending = this.allowPop && this.canPop();
     this.visible = this.requestedVisible;
     if (!this.visible) {
       this.stopPop();
       if (!this.expansionTarget()) this.clearBannerText();
-    }
-    if (this.visible && !wasVisible) {
-      this.popPending = this.animatePop && this.flag('popOnAppear') && !this.customAnimation;
     }
     // 重新出现时直接对齐最新的方向和展开状态，避免补播隐藏期间的过渡。
     this.animate(this.targetDirection, this.expansionTarget(), this.visible && wasVisible);
@@ -144,7 +178,7 @@ export class MarkerAppearance {
     if (!this.popPending || !this.marker || !this.visible || this.disposed) return;
     this.popPending = false;
     const duration = this.number('popDurationMs', 280);
-    if (duration <= 0) return;
+    if (duration <= 0 || !this.pops.tryStart(this.marker, duration)) return;
     try {
       // 动画对象由单个 Marker 复用，不与表情或调用方的自定义动画共用。
       if (!this.popAnimation) this.popAnimation = new map.ScaleAnimation(0.16, 1, 0.16, 1);
@@ -161,8 +195,9 @@ export class MarkerAppearance {
     }
   }
 
-  private stopPop(): void {
+  stopPop(): void {
     this.popPending = false;
+    if (this.marker) this.pops.release(this.marker);
     if (!this.popBound) return;
     this.popBound = false;
     try { this.marker?.clearAnimation(); } catch (_) { /* Marker 已被移除 */ }
